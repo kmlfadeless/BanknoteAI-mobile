@@ -1,0 +1,361 @@
+"""The sign-in screen and the simple pages: the chat list, Found, My photos and the settings."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from kivy.app import App
+from kivy.metrics import dp
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.checkbox import CheckBox
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.image import Image
+from kivy.uix.screenmanager import Screen
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
+
+from banknoteai import android_bridge
+from banknoteai.chatlogic import delete_choices, found_tag
+from banknoteai.config import SITE_URL
+from banknoteai.markup import escape, link
+from banknoteai.pkce import challenge_of, new_verifier
+from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, Picture, Row, Text, dialog,
+                                   message, run)
+
+
+def _app():
+    return App.get_running_app()
+
+
+def when(value: str | None) -> str:
+    """"19 Dec 2026, 21:04 UTC", as on the website."""
+    try:
+        return datetime.fromisoformat(value).strftime("%d %b %Y, %H:%M UTC")
+    except (TypeError, ValueError):
+        return ""
+
+
+class Page(Screen):
+    """A title bar and a scrolling column; open() fills it."""
+
+    title = ""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        layout = BoxLayout(orientation="vertical", padding=(dp(14), dp(10)), spacing=dp(8))
+        self.head = Row(height=48)
+        self.head_title = Text(self.title, size=22, bold=True, color=GREEN)
+        self.head_title.size_hint_y = 1
+        self.head_title.valign = "middle"
+        self.head.add_widget(self.head_title)
+        layout.add_widget(self.head)
+        self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        self.body = Column(spacing=10, padding=(0, 0, 0, 16))
+        self.scroll.add_widget(self.body)
+        layout.add_widget(self.scroll)
+        self.add_widget(layout)
+
+    def open(self, **_kwargs):
+        pass
+
+    def loading(self, text: str = "Loading…") -> None:
+        self.body.clear_widgets()
+        self.body.add_widget(Text(text, color=MUTED))
+
+    def failed(self, error: Exception) -> None:
+        self.body.clear_widgets()
+        self.body.add_widget(Text(str(error), color=DANGER))
+        self.body.add_widget(AppButton("Try again", lambda: self.open(), kind="secondary"))
+
+
+# --- Sign-in -------------------------------------------------------------------------------------------------------------
+class SignInScreen(Page):
+    title = "BanknoteAI"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.status = Text("", color=MUTED)
+        self.paste = None
+
+    def open(self, **_kwargs):
+        self.body.clear_widgets()
+        emblem = Image(source=_app().asset("emblem.png"), size_hint_y=None, height=dp(96))
+        self.body.add_widget(emblem)
+        self.body.add_widget(Text("Find your banknote or coin", size=20, bold=True, halign="center"))
+        self.body.add_widget(Text("Describe it, take a photo, or choose one from your gallery. The assistant searches "
+                                  "the catalog and museum records and shows you the closest matches.",
+                                  color=MUTED, halign="center"))
+        self.body.add_widget(AppButton("Sign in with Google", self.sign_in))
+        self.body.add_widget(Text("The sign-in opens in your browser and comes back to the app.", size=13,
+                                  color=MUTED, halign="center"))
+        if not android_bridge.ANDROID:  # on a computer the browser cannot open the app: paste its link
+            self.paste = TextInput(hint_text="banknoteai://signed-in?code=…", multiline=False, size_hint_y=None,
+                                   height=dp(44))
+            self.body.add_widget(self.paste)
+            self.body.add_widget(AppButton("Continue", lambda: _app().received_link(self.paste.text),
+                                           kind="secondary"))
+        self.body.add_widget(self.status)
+        links: list[str] = []
+        legal = f"{link('Privacy', SITE_URL + '/privacy', links)}  ·  {link('Terms', SITE_URL + '/terms', links)}"
+        self.body.add_widget(Text(markup_text=legal, links=links, size=13, halign="center"))
+
+    def show(self, text: str) -> None:
+        self.status.text = escape(text)
+
+    def sign_in(self) -> None:
+        verifier = new_verifier()
+        _app().storage.verifier = verifier
+        android_bridge.open_url(_app().api.login_url(challenge_of(verifier)))
+        self.show("Continue in the browser. You come back here after signing in.")
+
+
+# --- Chats ---------------------------------------------------------------------------------------------------------------
+class Tappable(ButtonBehavior, Card):
+    pass
+
+
+class ChatsScreen(Page):
+    title = "Your chats"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.head.add_widget(AppButton("New chat", self.new_chat, size_hint_x=None, width=dp(120)))
+
+    def open(self, **_kwargs):
+        self.loading()
+        run(_app().api.chats, self.show, self.failed)
+
+    def show(self, chats: list[dict]) -> None:
+        self.body.clear_widgets()
+        if not chats:
+            self.body.add_widget(Text("No chats yet. Start one with New chat.", color=MUTED))
+        for chat in chats:
+            row = Tappable(padding=12)
+            row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
+            line = BoxLayout(size_hint_y=None, spacing=dp(8))
+            texts = Column(spacing=2)
+            texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
+            found = chat.get("found_count") or 0
+            texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
+                                  size=13, color=MUTED))
+            line.add_widget(texts)
+            line.add_widget(AppButton("×", lambda c=chat: self.delete(c), kind="secondary", size_hint=(None, None),
+                                      width=dp(44), height=dp(44)))
+            texts.bind(height=lambda w, h, l=line: setattr(l, "height", max(h, dp(44))))
+            row.add_widget(line)
+            self.body.add_widget(row)
+
+    def new_chat(self) -> None:
+        run(_app().api.new_chat, lambda chat_id: _app().go("chat", chat_id=chat_id))
+
+    def delete(self, chat: dict) -> None:
+        def chosen(value):
+            run(lambda: _app().api.delete_chat(chat["id"], keep_found=value == "keep"), lambda _r: self.open())
+        count = chat.get("found_count") or 0
+        found = f" It has {count} item{'s' if count != 1 else ''} in your Found list." if count else ""
+        dialog("Delete this chat?", f"{chat.get('title') or 'New chat'}\n\nIts messages are deleted for good.{found}",
+               delete_choices(count), chosen, danger=("all", "keep"))
+
+
+# --- Found -----------------------------------------------------------------------------------------------------------
+class FoundScreen(Page):
+    title = "Found"
+
+    def open(self, **_kwargs):
+        self.loading()
+        run(_app().api.found, self.show, self.failed)
+
+    def show(self, entries: list[dict]) -> None:
+        self.body.clear_widgets()
+        self.body.add_widget(Text("The banknotes and coins you identified, with their catalog links.", color=MUTED))
+        if not entries:
+            self.body.add_widget(Text("Nothing yet. Start a chat to find a banknote or coin."))
+        for entry in entries:
+            card = Card()
+            head = Row(height=36)
+            title = entry.get("title") or "Chat"
+            head.add_widget(Text(f"{found_tag(entry).capitalize()}  ·  {title}"
+                                 + (" (chat deleted)" if entry.get("chat_deleted") else ""), bold=True))
+            if len(entry.get("items") or []) > 1:
+                head.add_widget(AppButton("Remove all", lambda e=entry: self.remove(e, None), kind="secondary",
+                                          size_hint_x=None, width=dp(110), height=36))
+            card.add_widget(head)
+            if not entry.get("chat_deleted"):
+                card.add_widget(AppButton("Open the chat", lambda e=entry: _app().go("chat", chat_id=e["chat_id"]),
+                                          kind="secondary", height=36))
+            for item in entry.get("items") or []:
+                card.add_widget(self.item(entry, item))
+            self.body.add_widget(card)
+        self.body.add_widget(Text("Names and descriptions here are written by our AI assistant; the catalog entries "
+                                  "are on Numista. Removing an item here does not change its chat.", size=13,
+                                  color=MUTED))
+
+    def item(self, entry: dict, item: dict) -> BoxLayout:
+        box = Column(spacing=4)
+        pictures = item.get("pictures") or []
+        row = GridLayout(cols=2, size_hint_y=None, height=dp(110), spacing=dp(6))
+        for picture in pictures[:2] or [None]:
+            row.add_widget(Picture([picture["image"]] if picture else [], page=(picture or {}).get("page", ""),
+                                   height=110))
+        box.add_widget(row)
+        links: list[str] = []
+        parts = []
+        if item.get("title"):
+            parts.append(f"[b]{escape(item['title'])}[/b]" + (f", {escape(item['years'])}" if item.get("years")
+                                                               else ""))
+            if item.get("description"):
+                parts.append(escape(item["description"]))
+        else:
+            parts.append("[b]Catalog item[/b]")
+        if item.get("status"):
+            parts.append(f"[i]{escape(item['status'])}[/i]")
+        if item.get("url"):
+            parts.append("Source: " + link(f"Numista · {item.get('numista_id')}", item["url"], links))
+        elif item.get("numista_id"):
+            parts.append(f"Source: Numista · {escape(item['numista_id'])}")
+        else:
+            parts.append("Source: our AI's suggestion, not verified in the catalog")
+        if pictures:
+            named = []
+            for p in pictures:
+                who = ", ".join(x for x in (p.get("author"), p.get("licence")) if x)
+                named.append(link(p.get("source_name") or "Wikimedia Commons", p.get("page"), links)
+                             + (f" ({escape(who)})" if who else ""))
+            parts.append(f"Picture{'s' if len(pictures) > 1 else ''}: " + "; ".join(named))
+        records = item.get("open_sources") or []
+        if records:
+            parts.append(f"Museum record{'s' if len(records) > 1 else ''}: "
+                         + ", ".join(link(r.get("source") or "Museum", r.get("url"), links) for r in records))
+        box.add_widget(Text(markup_text="\n".join(parts), links=links))
+        box.add_widget(AppButton("Remove from Found", lambda: self.remove(entry, item), kind="secondary", height=36))
+        return box
+
+    def remove(self, entry: dict, item: dict | None) -> None:
+        several = len(entry.get("items") or []) > 1
+        if item is not None and not several:
+            item = None  # the last item of an entry is the whole entry
+
+        def chosen(_value):
+            run(lambda: _app().api.remove_from_found(entry["chat_id"], (item or {}).get("numista_id") or "",
+                                                     (item or {}).get("item_id") or ""), lambda _r: self.open())
+        question = "Remove this item from Found?" if item is not None or not several \
+            else "Remove all of these from Found?"
+        dialog(question, "", [("cancel", "Cancel"), ("remove", "Remove")], chosen, danger=("remove",))
+
+
+# --- My photos ---------------------------------------------------------------------------------------------------------
+class PhotosScreen(Page):
+    title = "My photos"
+
+    def open(self, **_kwargs):
+        self.loading()
+        run(_app().api.photos, self.show, self.failed)
+
+    def show(self, photos: list[dict]) -> None:
+        self.body.clear_widgets()
+        self.body.add_widget(Text("The photos you uploaded for a search while Save my photos was on (Settings). Only "
+                                  "you see them. Removing a photo keeps what was read from it in its chat.",
+                                  color=MUTED))
+        if not photos:
+            self.body.add_widget(Text("No saved photos."))
+        for photo in photos:
+            card = Card()
+            card.add_widget(Picture([photo["url"]], height=200))
+            card.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
+            card.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
+            row = Row(height=40)
+            row.add_widget(AppButton("Open the chat", lambda p=photo: _app().go("chat", chat_id=p["chat_id"]),
+                                     kind="secondary", height=40))
+            row.add_widget(AppButton("Remove", lambda p=photo: self.remove(p), kind="danger", height=40))
+            card.add_widget(row)
+            self.body.add_widget(card)
+
+    def remove(self, photo: dict) -> None:
+        dialog("Remove this photo?", "It is deleted for good. Its chat keeps what was read from it.",
+               [("cancel", "Cancel"), ("remove", "Remove photo")],
+               lambda _v: run(lambda: _app().api.remove_photo(photo["id"]), lambda _r: self.open()),
+               danger=("remove",))
+
+
+# --- Settings ------------------------------------------------------------------------------------------------------------
+class SettingsScreen(Page):
+    title = "Settings"
+
+    def open(self, **_kwargs):
+        self.loading()
+        run(_app().api.settings, self.show, self.failed)
+
+    def show(self, settings: dict) -> None:
+        self.body.clear_widgets()
+        self.body.add_widget(Text("Changes apply from your next message.", color=MUTED))
+        models = settings.get("models") or {}
+        card = Card()
+        card.add_widget(Text("AI model", size=18, bold=True))
+        card.add_widget(Text("The model that reads your messages and writes the answers. Limits and data rules are "
+                             "the same for all.", size=13, color=MUTED))
+        for choice in models.get("choices") or []:
+            label = choice["label"] + ("  (default)" if choice["id"] == models.get("default") else "")
+            card.add_widget(self.option(label, choice["id"] == models.get("chosen"), group="model",
+                                        changed=lambda on, c=choice: on and self.choose_model(c["id"])))
+        self.body.add_widget(card)
+        if settings.get("photos"):
+            card = Card()
+            card.add_widget(Text("Photos", size=18, bold=True))
+            card.add_widget(self.option("Save my photos", bool(settings.get("store_photos")),
+                                        changed=self.store_photos))
+            card.add_widget(Text("Off: the photos you send are used for the search only and then forgotten. On: they "
+                                 "are also saved with the chat (reduced to at most 1280 pixels, without location or "
+                                 "camera data), shown only to you, and deleted when you delete the chat. Applies to "
+                                 "photos you send from now on.", size=13, color=MUTED))
+            self.body.add_widget(card)
+        card = Card()
+        card.add_widget(Text("Your account", size=18, bold=True))
+        card.add_widget(Text("Clear all data in the account deletes all your chats, your Found list, your saved "
+                             "photos, your usage records and your settings. You stay signed in.\nRemove my account "
+                             "deletes all of that and your account (name and email), and signs you out.", size=13,
+                             color=MUTED))
+        card.add_widget(AppButton("Clear all data in the account", self.clear, kind="danger"))
+        card.add_widget(AppButton("Remove my account", self.remove, kind="danger"))
+        card.add_widget(AppButton("Sign out", self.sign_out, kind="secondary"))
+        self.body.add_widget(card)
+        links: list[str] = []
+        about = "  ·  ".join(link(label, SITE_URL + path, links) for label, path in
+                             (("How the search works", "/help"), ("Privacy", "/privacy"), ("Terms", "/terms")))
+        self.body.add_widget(Text(markup_text=about, links=links, halign="center"))
+
+    @staticmethod
+    def option(label: str, active: bool, changed, group: str | None = None) -> BoxLayout:
+        row = Row(height=44)
+        box = CheckBox(active=active, group=group, size_hint_x=None, width=dp(40), color=GREEN)
+        if group:
+            box.allow_no_selection = False
+        box.bind(active=lambda _w, on: changed(on))
+        row.add_widget(box)
+        text = Text(label)
+        text.size_hint_y, text.valign = 1, "middle"
+        row.add_widget(text)
+        return row
+
+    def choose_model(self, model_id: str) -> None:
+        run(lambda: _app().api.choose_model(model_id), None, lambda e: (message(str(e)), self.open()))
+
+    def store_photos(self, on: bool) -> None:
+        run(lambda: _app().api.store_photos(on), None, lambda e: (message(str(e)), self.open()))
+
+    def clear(self) -> None:
+        dialog("Clear all data in the account?", "All your chats, your Found list, your saved photos, your usage "
+               "records and your settings are deleted for good. Your account stays.",
+               [("cancel", "Cancel"), ("clear", "Clear all data")],
+               lambda _v: run(_app().api.clear_account, lambda _r: (message("All data in your account was cleared.",
+                                                                            title="Done"), self.open())),
+               danger=("clear",))
+
+    def remove(self) -> None:
+        dialog("Remove your account?", "Your account and all its data are deleted for good, and you are signed out.",
+               [("cancel", "Cancel"), ("remove", "Remove my account")],
+               lambda _v: run(_app().api.remove_account, lambda _r: _app().signed_out()), danger=("remove",))
+
+    def sign_out(self) -> None:
+        run(_app().api.sign_out, lambda _r: _app().signed_out())
+
