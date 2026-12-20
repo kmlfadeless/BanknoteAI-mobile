@@ -83,7 +83,7 @@ class SignInScreen(Page):
                                   "the catalog and museum records and shows you the closest matches.",
                                   color=MUTED, halign="center"))
         self.body.add_widget(AppButton("Sign in with Google", self.sign_in))
-        self.body.add_widget(Text("The sign-in opens in your browser and comes back to the app.", size=13,
+        self.body.add_widget(Text("Google's sign-in opens in a browser tab and comes back to the app.", size=13,
                                   color=MUTED, halign="center"))
         if not android_bridge.ANDROID:  # on a computer the browser cannot open the app: paste its link
             self.paste = TextInput(hint_text="banknoteai://signed-in?code=…", multiline=False, size_hint_y=None,
@@ -103,7 +103,7 @@ class SignInScreen(Page):
         verifier = new_verifier()
         _app().storage.verifier = verifier
         android_bridge.open_url(_app().api.login_url(challenge_of(verifier)))
-        self.show("Continue in the browser. You come back here after signing in.")
+        self.show("Continue in the sign-in tab. You come back here after signing in.")
 
 
 # --- Chats ---------------------------------------------------------------------------------------------------------------

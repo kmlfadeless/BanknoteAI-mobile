@@ -1,6 +1,7 @@
-"""What only Android does: opening links in the browser, receiving the sign-in link (banknoteai://signed-in), taking
-a photo with the phone's camera app and choosing photos from the gallery. On a computer (development) links open in
-the default browser, and photos are chosen from files (banknoteai/ui/photo_panel.py).
+"""What only Android does: opening links in a tab inside the app, receiving the sign-in link
+(banknoteai://signed-in), taking a photo with the phone's camera app and choosing photos from the gallery. On a
+computer (development) links open in the default browser, and photos are chosen from files
+(banknoteai/ui/photo_panel.py).
 
 Photos: the camera app writes into a new MediaStore entry this app creates (no storage permission from Android 10 on,
 no camera permission: the camera app takes the picture). The app copies it into its own cache, reads it and deletes
@@ -45,12 +46,26 @@ def camera_available() -> bool:
     return ANDROID
 
 
+TOOLBAR = 0xFF1D4A37 - (1 << 32)  # the website's green as Android's ARGB int (Java ints are signed)
+
+
 def open_url(url: str) -> None:
+    """A page in a tab inside the app (Custom Tabs: the phone's browser, with its cookies and Google's sign-in, over
+    the app); in the browser itself if the phone has no browser that offers such tabs."""
     if not ANDROID:
         webbrowser.open(url)
         return
-    intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))  # pragma: no cover
-    PythonActivity.mActivity.startActivity(intent)  # pragma: no cover
+    activity, uri = PythonActivity.mActivity, Uri.parse(url)  # pragma: no cover - phone only
+    try:  # pragma: no cover
+        colours = autoclass("androidx.browser.customtabs.CustomTabColorSchemeParams$Builder")() \
+            .setToolbarColor(TOOLBAR).build()
+        builder = autoclass("androidx.browser.customtabs.CustomTabsIntent$Builder")()
+        builder.setDefaultColorSchemeParams(colours)
+        builder.setShowTitle(True)
+        builder.build().launchUrl(activity, uri)
+    except Exception as error:  # pragma: no cover
+        log.warning("in-app tab failed: %s", type(error).__name__)
+        activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
 
 
 def system_bar_insets() -> tuple[int, int]:

@@ -8,7 +8,7 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 
 | Part | Where |
 |---|---|
-| Sign-in: the phone's browser, Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
+| Sign-in: a browser tab inside the app (Custom Tabs), Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
 | The website's calls (the token, error messages, time limits) | `banknoteai/api.py` |
 | The token and the timezone, in the app's private storage | `banknoteai/storage.py` |
 | Times in the customer's timezone (Settings, as on the website; Europe/Berlin by default) | `banknoteai/timezones.py` |
@@ -16,7 +16,7 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 | Chats, Found, My photos, Settings | `banknoteai/ui/pages.py` |
 | A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
 | What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
-| Camera, gallery, links, the sign-in link back from the browser | `banknoteai/android_bridge.py` |
+| Camera, gallery, links in a tab inside the app, the sign-in link back from the tab | `banknoteai/android_bridge.py` |
 | Photos: turned upright, at most 2048 pixels, JPEG without EXIF (no location) | `banknoteai/photos.py` |
 
 The sign-in and the calls are described on the website's side in `docs/mobile-app.md` of the BanknoteAI repository.
