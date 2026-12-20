@@ -363,5 +363,10 @@ def test_a_closed_account_sheet_stays_and_a_missing_one_falls_back_to_the_tab(ap
     phone["answer"] = (None, "unavailable", "GetCredentialUnknownException: [28444] Developer console is not set up")
     press(screen, "Sign in with Google")
     Clock.tick()
+    from kivy.core.window import Window
+    from kivy.uix.modalview import ModalView
+
+    view = [w for w in Window.children if isinstance(w, ModalView)][0]
+    assert "28444" in texts(view) and "Developer console" in texts(view) and not app.opened
+    press(view, "Sign in in a browser tab")
     assert app.opened and "/app/login?challenge=" in app.opened[-1] and app.storage.verifier
-    assert "continue in the sign-in tab" in texts(screen) and "28444" in texts(screen) and "Developer console" in texts(screen)

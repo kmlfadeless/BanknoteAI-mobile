@@ -125,10 +125,11 @@ class SignInScreen(Page):
                 lambda error: self.show(str(error)))
         elif why == "cancelled":
             self.show("")
-        else:  # the reason stays on the screen (behind the tab): it tells what Google refused
-            self.sign_in_in_browser()
-            self.show("Google's account list is not available on this phone: continue in the sign-in tab."
-                      + (f"\n\n({detail})" if detail else ""))
+        else:  # the reason is shown: it tells what Google refused
+            self.show("")
+            dialog("Sign in in a browser tab?", "Google's account list did not work on this phone. You can sign in "
+                   "in a browser tab instead." + (f"\n\nReason: {detail}" if detail else ""),
+                   [("tab", "Sign in in a browser tab"), ("cancel", "Cancel")], lambda _v: self.sign_in_in_browser())
 
     def sign_in_in_browser(self) -> None:
         verifier = new_verifier()
