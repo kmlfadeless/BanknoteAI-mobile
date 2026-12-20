@@ -1,7 +1,9 @@
 name: Release APK
 
-# A tag v<version> (the same as __version__ in banknoteai/__init__.py) builds the signed APK; it can also be run
-# by hand from the Actions tab. The build is the same as `make apk`, with the signing values from the secrets.
+# A tag v<version> (the same as __version__ in banknoteai/__init__.py) builds the signed APK and publishes it at
+# https://banknote.lozhkin.dev/download/banknoteai.apk. Run by hand from the Actions tab, it only builds (the APK is
+# the run's artifact). The build is the same as `make apk`, with the signing values from the secrets. The server side
+# (upload account, forced command, nginx): docs/banknote-app.md#android-app in the infrastructure repository.
 on:
   push:
     tags: ["v*"]
@@ -73,3 +75,86 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+  # Only for a version tag: upload into a new release directory on the server (rrsync, write-only), then switch the
+  # download to it at once (`activate`). The key can do nothing else.
+  publish:
+    needs: apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: publish-apk
+      cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      SITE_HOST: banknote.lozhkin.dev
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: banknoteai-apk
+          path: dist
+
+      - name: The files of the release
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          apk="dist/banknoteai-${version}.apk"
+          test -f "${apk}"
+          mkdir release
+          cp "${apk}" release/banknoteai.apk
+          (cd release && sha256sum banknoteai.apk > banknoteai.apk.sha256)
+          printf '%s\n' "${version}" > release/version.txt
+          ls -l release
+
+      - name: Upload and activate
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in DEPLOY_HOST DEPLOY_PORT DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::${name} is not configured in the production environment"
+              exit 1
+            fi
+          done
+
+          install -m 700 -d ~/.ssh
+          umask 077
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+
+          # Strict host key verification against the pinned key only; never prompt, never learn new keys.
+          ssh_cmd="ssh -i ${HOME}/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes"
+          ssh_cmd+=" -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+          ssh_cmd+=" -o ConnectTimeout=20 -p ${DEPLOY_PORT}"
+
+          # IDs sort chronologically (the server keeps the newest 3) and use only [A-Za-z0-9._-].
+          release="$(date -u +%Y%m%d%H%M%S)-${GITHUB_REF_NAME}"
+          echo "Publishing release ${release}"
+          rsync -rlz -e "${ssh_cmd}" release/ "banknote-apk@${DEPLOY_HOST}:${release}/"
+          ${ssh_cmd} "banknote-apk@${DEPLOY_HOST}" "activate ${release}"
+
+      - name: The website serves this APK
+        run: |
+          set -euo pipefail
+          # Straight to the server, with the certificate checked for the real host name.
+          curl_opts=(-sS --fail --max-time 120 --retry 3 --retry-delay 5 --retry-all-errors
+                     --proto '=https' --tlsv1.2 --resolve "${SITE_HOST}:443:${DEPLOY_HOST}")
+          curl "${curl_opts[@]}" -o served.apk "https://${SITE_HOST}/download/banknoteai.apk"
+          expected="$(cut -d ' ' -f 1 release/banknoteai.apk.sha256)"
+          served="$(sha256sum served.apk | cut -d ' ' -f 1)"
+          if [ "${served}" != "${expected}" ]; then
+            echo "::error::https://${SITE_HOST}/download/banknoteai.apk is not the APK that was just published"
+            exit 1
+          fi
+          type="$(curl "${curl_opts[@]}" --head -o /dev/null -w '%{content_type}' "https://${SITE_HOST}/download/banknoteai.apk")"
+          if [ "${type}" != "application/vnd.android.package-archive" ]; then
+            echo "::error::The APK is served as '${type}'"
+            exit 1
+          fi
+          echo "Published $(cat release/version.txt): https://${SITE_HOST}/download/banknoteai.apk"

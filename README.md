@@ -65,4 +65,12 @@ The first build downloads the Android SDK and NDK and compiles Python, Kivy and 
 kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
-`Release APK` checks that the tag is the version, builds and signs the APK and keeps it as the run's artifact.
+`Release APK` checks that the tag is the version, builds and signs the APK, then publishes it at
+<https://banknote.lozhkin.dev/download/banknoteai.apk> (with `banknoteai.apk.sha256` and `version.txt`) and checks
+that the website serves exactly this file. Run by hand from the Actions tab, it only builds (the APK is the run's
+artifact).
+
+Publishing uses the GitHub environment `production`: secrets `DEPLOY_SSH_KEY` (the upload key, which can only upload
+a release and switch the download to it) and `DEPLOY_KNOWN_HOSTS`, variables `DEPLOY_HOST` and `DEPLOY_PORT`. The
+server side is in the infrastructure repository (`docs/banknote-app.md`, "Android app"). The signing values stay
+repository secrets (`make github-secrets`).
