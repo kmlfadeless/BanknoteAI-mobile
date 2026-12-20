@@ -214,15 +214,17 @@ _CACHE_SIZE = 60
 
 class Picture(Image):
     """A picture loaded in the background: the first of sources that loads (a public link, or one of our own
-    /api/ paths with the token); "No image" if none does. on_tap: what a tap does (open its page)."""
+    /api/ paths with the token); "No image" if none does, or on_gone(picture) when given (the row decides).
+    on_tap: what a tap does (open its page)."""
 
     page = StringProperty("")
 
-    def __init__(self, sources: list[str], page: str = "", height: float = 120, **kwargs):
+    def __init__(self, sources: list[str], page: str = "", height: float = 120, on_gone=None, **kwargs):
         super().__init__(size_hint_y=None, height=dp(height), fit_mode="contain", **kwargs)
         self.page = page
+        self.on_gone = on_gone
         self.sources = [s for s in sources if s]
-        self._show_placeholder() if not self.sources else self._load(0)
+        self._gone() if not self.sources else self._load(0)
 
     def _load(self, index: int) -> None:
         source = self.sources[index]
@@ -235,7 +237,7 @@ class Picture(Image):
             if index + 1 < len(self.sources):
                 self._load(index + 1)
             else:
-                self._show_placeholder()
+                self._gone()
 
         def loaded(data: bytes):
             _cache[source] = data
@@ -248,6 +250,12 @@ class Picture(Image):
         try:
             self.texture = CoreImage(io.BytesIO(data), ext=_ext(data)).texture
         except Exception:
+            self._gone()
+
+    def _gone(self) -> None:
+        if self.on_gone is not None:
+            self.on_gone(self)
+        else:
             self._show_placeholder()
 
     def _show_placeholder(self) -> None:

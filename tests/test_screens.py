@@ -370,3 +370,17 @@ def test_a_closed_account_sheet_stays_and_a_missing_one_falls_back_to_the_tab(ap
     assert "28444" in texts(view) and "Developer console" in texts(view) and not app.opened
     press(view, "Sign in in a browser tab")
     assert app.opened and "/app/login?challenge=" in app.opened[-1] and app.storage.verifier
+
+
+def test_a_result_without_a_picture_shows_one_stand_in_your_photo_if_there_is_one(app):
+    from banknoteai.ui.chat_screen import ItemCard, pictures_row
+    from banknoteai.ui.widgets import Picture
+
+    app.go("chat", chat_id="c1")  # every download fails here ("not a picture"); a saved photo is before the list
+    cards = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
+    assert len(cards) == 2
+    for card in cards:  # one with a picture that failed, one without any
+        assert len(card.pictures.children) == 1 and "Your photo" in texts(card.pictures)
+    row = pictures_row(["https://img.example/a.jpg", "https://img.example/b.jpg"], None, None)
+    [only] = row.children  # front and back both failed: ONE "No image", not two
+    assert isinstance(only, Picture) and not only.sources
