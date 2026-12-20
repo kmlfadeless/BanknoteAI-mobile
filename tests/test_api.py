@@ -1,0 +1,132 @@
+"""The website's calls, against a fake session: what is sent, and how answers and failures come back."""
+
+import pytest
+import requests
+
+from banknoteai.api import Api, ApiError, SignedOut
+
+
+class Response:
+    def __init__(self, status=200, data=None, content=b"", content_type="application/json"):
+        self.status_code, self._data, self.content = status, data, content
+        self.headers = {"Content-Type": content_type}
+        self.ok = status < 400
+
+    def json(self):
+        if self._data is None:
+            raise ValueError("no json")
+        return self._data
+
+
+class Session:
+    def __init__(self, *answers):
+        self.answers, self.sent, self.headers = list(answers), [], {}
+
+    def request(self, method, url, **kwargs):
+        self.sent.append((method, url, kwargs))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def get(self, url, **kwargs):
+        return self.request("GET", url, **kwargs)
+
+
+class Tokens:
+    def __init__(self, token="tok"):
+        self.token = token
+
+    def get(self):
+        return self.token
+
+    def set(self, token):
+        self.token = token
+
+
+def api(*answers, token="tok"):
+    tokens = Tokens(token)
+    return Api(tokens, site="https://example.test/", session=Session(*answers)), tokens
+
+
+def test_sign_in_exchanges_the_code_without_a_token_and_keeps_the_new_one():
+    client, tokens = api(Response(data={"token": "new", "user": {"name": "Ann", "email": "a@x"}}), token=None)
+    assert client.login_url("ch") == "https://example.test/app/login?challenge=ch"
+    assert client.exchange("code", "verifier") == {"name": "Ann", "email": "a@x"}
+    method, url, kwargs = client.http.sent[0]
+    assert (method, url) == ("POST", "https://example.test/api/app/token")
+    assert kwargs["json"] == {"code": "code", "verifier": "verifier"} and "Authorization" not in kwargs["headers"]
+    assert tokens.token == "new"
+
+
+def test_calls_carry_the_token_and_never_follow_a_redirect():
+    client, _ = api(Response(data={"chats": [{"id": "c1"}]}))
+    assert client.chats() == [{"id": "c1"}]
+    _, url, kwargs = client.http.sent[0]
+    assert url == "https://example.test/api/chats"
+    assert kwargs["headers"] == {"Authorization": "Bearer tok"} and kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("answer", [Response(401, {"error": "Please sign in again."}), Response(302)])
+def test_a_refused_token_is_forgotten(answer):
+    client, tokens = api(answer)
+    with pytest.raises(SignedOut):
+        client.found()
+    assert tokens.token is None
+
+
+def test_without_a_token_nothing_is_sent():
+    client, _ = api(token=None)
+    with pytest.raises(SignedOut):
+        client.settings()
+    assert client.http.sent == []
+
+
+@pytest.mark.parametrize("answer, text", [
+    (Response(409, {"error": "Please choose with the buttons first."}), "Please choose with the buttons first."),
+    (Response(500, None), "The server ran into a problem. Please try again in a moment."),
+    (Response(404, None), "This was not found. It may have been deleted."),
+    (requests.Timeout(), "The server took too long to answer. Please try again."),
+    (requests.ConnectionError(), "No connection to the server. Check the internet connection and try again."),
+])
+def test_failures_come_back_as_messages_to_show(answer, text):
+    client, tokens = api(answer)
+    with pytest.raises(ApiError, match=text.replace(".", r"\.")) as error:
+        client.send("c1", "hello")
+    assert not isinstance(error.value, SignedOut) and tokens.token == "tok"
+
+
+def test_photos_go_as_multipart_jpegs_and_buttons_as_json():
+    client, _ = api(Response(data={"messages": []}), Response(data={"messages": []}))
+    client.submit_photos("c1", [b"one", b"two"])
+    _, url, kwargs = client.http.sent[0]
+    assert url.endswith("/api/chat/c1/photo")
+    assert kwargs["files"] == [("photos", ("photo1.jpg", b"one", "image/jpeg")),
+                               ("photos", ("photo2.jpg", b"two", "image/jpeg"))]
+    client.mark_mine("c1", 2, 5)
+    assert client.http.sent[1][2]["json"] == {"number": 2, "revision": 5}
+
+
+def test_own_pictures_need_the_token_public_ones_do_not():
+    client, _ = api(Response(content=b"jpeg", content_type="image/jpeg"),
+                    Response(content=b"png", content_type="image/png"), Response(content=b"<html>",
+                                                                               content_type="text/html"))
+    assert client.image("/api/chat/c1/photos/p1") == b"jpeg"
+    assert client.http.sent[0][1] == "https://example.test/api/chat/c1/photos/p1"
+    assert client.http.sent[0][2]["headers"] == {"Authorization": "Bearer tok"}
+    assert client.image("https://upload.wikimedia.org/x.png") == b"png"
+    assert client.http.sent[1][2]["headers"] == {}
+    with pytest.raises(ApiError):
+        client.image("https://example.org/page")
+
+
+def test_signing_out_and_removing_the_account_forget_the_token():
+    client, tokens = api(Response(data={"ok": True}))
+    client.sign_out()
+    assert tokens.token is None
+    client, tokens = api(requests.ConnectionError())
+    client.sign_out()  # offline: signed out here anyway
+    assert tokens.token is None
+    client, tokens = api(Response(data={"redirect": "/"}))
+    client.remove_account()
+    assert client.http.sent[0][2]["json"] == {"confirm": "remove"} and tokens.token is None

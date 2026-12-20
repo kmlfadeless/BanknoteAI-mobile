@@ -1,0 +1,19 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the test image (Kivy with a virtual display)
+        run: docker build -t banknoteai-mobile-test -f ci/test.Dockerfile .
+      - name: Run the tests (no network)
+        run: docker run --rm --network none -v "$PWD:/app:ro" -e HOME=/tmp banknoteai-mobile-test

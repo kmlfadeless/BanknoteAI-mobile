@@ -1,0 +1,52 @@
+# BanknoteAI for Android
+
+The Android app of [BanknoteAI](https://banknote.lozhkin.dev): find a banknote or coin by description or by photo,
+with the camera or from the gallery. Written in Python with [Kivy](https://kivy.org); it uses the website's `/api/`
+calls, so everything (search, limits, data rules) stays on the website. Android 10 or newer.
+
+## How it works
+
+| Part | Where |
+|---|---|
+| Sign-in: the phone's browser, Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
+| The website's calls (the token, error messages, time limits) | `banknoteai/api.py` |
+| The token, in the app's private storage | `banknoteai/storage.py` |
+| Chats, Found, My photos, Settings | `banknoteai/ui/pages.py` |
+| A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
+| What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
+| Camera, gallery, links, the sign-in link back from the browser | `banknoteai/android_bridge.py` |
+| Photos: turned upright, at most 2048 pixels, JPEG without EXIF (no location) | `banknoteai/photos.py` |
+
+The sign-in and the calls are described on the website's side in `docs/mobile-app.md` of the BanknoteAI repository.
+
+**Photos.** The camera app takes the picture into a new gallery entry that this app creates; the app reads it and
+deletes it at once, so it does not stay in the gallery. The app asks for no camera or storage permission. Photos are
+sent only to the website, which reads them with one AI call and keeps them only with "Save my photos" on.
+
+**Pictures** of results come from Wikimedia Commons, museum records or the catalog's own links, as on the website.
+They are kept in memory while the app runs, never on the phone's storage.
+
+## Tests
+
+The tests run the logic, the website's calls against a fake server, and the real screens on a virtual display
+(no network):
+
+```sh
+docker build -t banknoteai-mobile-test -f ci/test.Dockerfile .
+docker run --rm --network none -v "$PWD:/app:ro" -e HOME=/tmp banknoteai-mobile-test
+```
+
+## Running it on a computer
+
+```sh
+pip install -r requirements-dev.txt
+BANKNOTEAI_URL=https://banknote.lozhkin.dev python main.py
+```
+
+On a computer the browser cannot hand the sign-in back to the app: after signing in, copy the "Open the app" link
+from the page into the field on the sign-in screen.
+
+## Building the APK
+
+`buildozer.spec` holds the Android settings (Buildozer and python-for-android). The release build runs in GitHub
+Actions; see `.github/workflows/`.
