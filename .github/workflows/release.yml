@@ -23,7 +23,7 @@ jobs:
     env:
       BUILD_CACHE: /home/runner/android-build-cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: The tag is the app's version
         if: startsWith(github.ref, 'refs/tags/')
@@ -35,7 +35,7 @@ jobs:
           fi
 
       - name: The SDK, the NDK and the compiled recipes from the last build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/runner/android-build-cache
           key: android-build-${{ hashFiles('buildozer.spec', 'ci/build.Dockerfile') }}
@@ -69,7 +69,7 @@ jobs:
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" /home/runner/android-build-cache dist || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: banknoteai-apk
           path: dist/
