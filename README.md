@@ -49,7 +49,7 @@ from the page into the field on the sign-in screen.
 ## Building the APK
 
 `buildozer.spec` holds the Android settings (Buildozer and python-for-android, pinned). The build runs in Docker
-(`ci/build.Dockerfile`), the same locally and in GitHub Actions. Commands (on Windows from Git Bash):
+(`ci/build.Dockerfile`), the same locally and in GitHub Actions. Commands (from PowerShell or Git Bash; Git for Windows and Docker needed):
 
 | Command | What it does |
 |---|---|
