@@ -10,7 +10,9 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 |---|---|
 | Sign-in: the phone's browser, Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
 | The website's calls (the token, error messages, time limits) | `banknoteai/api.py` |
-| The token, in the app's private storage | `banknoteai/storage.py` |
+| The token and the timezone, in the app's private storage | `banknoteai/storage.py` |
+| Times in the customer's timezone (Settings, as on the website; Europe/Berlin by default) | `banknoteai/timezones.py` |
+| Room for Android's status and navigation bars (Android 15 draws apps under them) | `banknoteai/android_bridge.py` |
 | Chats, Found, My photos, Settings | `banknoteai/ui/pages.py` |
 | A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
 | What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
@@ -22,6 +24,9 @@ The sign-in and the calls are described on the website's side in `docs/mobile-ap
 **Photos.** The camera app takes the picture into a new gallery entry that this app creates; the app reads it and
 deletes it at once, so it does not stay in the gallery. The app asks for no camera or storage permission. Photos are
 sent only to the website, which reads them with one AI call and keeps them only with "Save my photos" on.
+
+**Icons** are Google's [Material Icons](https://github.com/google/material-design-icons) (Apache License 2.0,
+`assets/MaterialIcons-LICENSE.txt`), the same as in the website's menu.
 
 **Pictures** of results come from Wikimedia Commons, museum records or the catalog's own links, as on the website.
 They are kept in memory while the app runs, never on the phone's storage.

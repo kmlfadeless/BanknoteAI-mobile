@@ -1,5 +1,5 @@
-"""What the app keeps on the phone, in its private storage: the sign-in token and, during a sign-in, the verifier
-(the browser may take long enough for Android to close the app)."""
+"""What the app keeps on the phone, in its private storage: the sign-in token, the customer's timezone (to show times
+right away) and, during a sign-in, the verifier (the browser may take long enough for Android to close the app)."""
 
 from __future__ import annotations
 
@@ -48,3 +48,11 @@ class Storage:
     @verifier.setter
     def verifier(self, value: str | None) -> None:
         self._write("verifier", value)
+
+    @property
+    def timezone(self) -> str | None:
+        return self._read().get("timezone")
+
+    @timezone.setter
+    def timezone(self, value: str | None) -> None:
+        self._write("timezone", value)

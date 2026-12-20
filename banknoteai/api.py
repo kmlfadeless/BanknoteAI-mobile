@@ -148,6 +148,9 @@ class Api:
     def store_photos(self, on: bool) -> bool:
         return self._send("POST", "/api/settings/photos", json={"store": on})["store_photos"]
 
+    def set_timezone(self, zone: str) -> str:
+        return self._send("POST", "/api/settings/timezone", json={"timezone": zone})["timezone"]
+
     def clear_account(self) -> None:
         self._send("POST", "/api/account/clear", json={"confirm": "clear"})
 

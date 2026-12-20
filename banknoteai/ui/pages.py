@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from kivy.app import App
 from kivy.metrics import dp
 from kivy.uix.behaviors import ButtonBehavior
@@ -11,17 +9,18 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.image import Image
+from kivy.uix.modalview import ModalView
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
-from banknoteai import android_bridge
+from banknoteai import android_bridge, timezones
 from banknoteai.chatlogic import delete_choices, found_tag
 from banknoteai.config import SITE_URL
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
-from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, Picture, Row, Text, dialog,
-                                   message, run)
+from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
+                                   beside, dialog, icon, message, run)
 
 
 def _app():
@@ -29,11 +28,8 @@ def _app():
 
 
 def when(value: str | None) -> str:
-    """"19 Dec 2026, 21:04 UTC", as on the website."""
-    try:
-        return datetime.fromisoformat(value).strftime("%d %b %Y, %H:%M UTC")
-    except (TypeError, ValueError):
-        return ""
+    """"19 Dec 2026, 22:04 CET", as on the website: in the customer's timezone (Settings)."""
+    return timezones.show(value, _app().storage.timezone)
 
 
 class Page(Screen):
@@ -44,7 +40,7 @@ class Page(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         layout = BoxLayout(orientation="vertical", padding=(dp(14), dp(10)), spacing=dp(8))
-        self.head = Row(height=48)
+        self.head = Row(height=52)
         self.head_title = Text(self.title, size=22, bold=True, color=GREEN)
         self.head_title.size_hint_y = 1
         self.head_title.valign = "middle"
@@ -120,7 +116,7 @@ class ChatsScreen(Page):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.head.add_widget(AppButton("New chat", self.new_chat, size_hint_x=None, width=dp(120)))
+        self.head.add_widget(IconButton("add", "New chat", self.new_chat, kind="primary", width=76, height=52))
 
     def open(self, **_kwargs):
         self.loading()
@@ -130,20 +126,16 @@ class ChatsScreen(Page):
         self.body.clear_widgets()
         if not chats:
             self.body.add_widget(Text("No chats yet. Start one with New chat.", color=MUTED))
-        for chat in chats:
-            row = Tappable(padding=12)
+        for chat in chats:  # one card per chat: a tap opens it, its own Delete is inside it on the right
+            row = Tappable(padding=(12, 8, 8, 8))
             row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
-            line = BoxLayout(size_hint_y=None, spacing=dp(8))
             texts = Column(spacing=2)
             texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
             found = chat.get("found_count") or 0
             texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
                                   size=13, color=MUTED))
-            line.add_widget(texts)
-            line.add_widget(AppButton("×", lambda c=chat: self.delete(c), kind="secondary", size_hint=(None, None),
-                                      width=dp(44), height=dp(44)))
-            texts.bind(height=lambda w, h, l=line: setattr(l, "height", max(h, dp(44))))
-            row.add_widget(line)
+            row.add_widget(beside(texts, IconButton("delete", "Delete", lambda c=chat: self.delete(c),
+                                                    kind="danger_soft", width=60, height=50)))
             self.body.add_widget(row)
 
     def new_chat(self) -> None:
@@ -171,33 +163,31 @@ class FoundScreen(Page):
         self.body.add_widget(Text("The banknotes and coins you identified, with their catalog links.", color=MUTED))
         if not entries:
             self.body.add_widget(Text("Nothing yet. Start a chat to find a banknote or coin."))
-        for entry in entries:
-            card = Card()
-            head = Row(height=36)
-            title = entry.get("title") or "Chat"
-            head.add_widget(Text(f"{found_tag(entry).capitalize()}  ·  {title}"
-                                 + (" (chat deleted)" if entry.get("chat_deleted") else ""), bold=True))
-            if len(entry.get("items") or []) > 1:
-                head.add_widget(AppButton("Remove all", lambda e=entry: self.remove(e, None), kind="secondary",
-                                          size_hint_x=None, width=dp(110), height=36))
-            card.add_widget(head)
+        for entry in entries:  # as on My photos: the pictures, what it is, then the chat and Remove buttons
+            card = Card(spacing=8)
+            items = entry.get("items") or []
+            for item in items:
+                card.add_widget(self.item(entry, item, several=len(items) > 1))
+            about = f"{found_tag(entry).capitalize()}  ·  {entry.get('title') or 'Chat'}"
+            about += " (chat deleted)" if entry.get("chat_deleted") else ""
+            actions = []
             if not entry.get("chat_deleted"):
-                card.add_widget(AppButton("Open the chat", lambda e=entry: _app().go("chat", chat_id=e["chat_id"]),
-                                          kind="secondary", height=36))
-            for item in entry.get("items") or []:
-                card.add_widget(self.item(entry, item))
+                actions.append(IconButton("chats", "Chat", lambda e=entry: _app().go("chat", chat_id=e["chat_id"])))
+            actions.append(IconButton("unfound", "Remove all" if len(items) > 1 else "Remove",
+                                      lambda e=entry: self.remove(e, None), kind="danger_soft", width=72))
+            card.add_widget(beside(Text(about, size=13, color=MUTED), *actions))
             self.body.add_widget(card)
         self.body.add_widget(Text("Names and descriptions here are written by our AI assistant; the catalog entries "
                                   "are on Numista. Removing an item here does not change its chat.", size=13,
                                   color=MUTED))
 
-    def item(self, entry: dict, item: dict) -> BoxLayout:
-        box = Column(spacing=4)
+    def item(self, entry: dict, item: dict, several: bool = False) -> BoxLayout:
+        box = Column(spacing=6)
         pictures = item.get("pictures") or []
-        row = GridLayout(cols=2, size_hint_y=None, height=dp(110), spacing=dp(6))
+        row = GridLayout(cols=min(len(pictures), 2) or 1, size_hint_y=None, height=dp(150), spacing=dp(6))
         for picture in pictures[:2] or [None]:
             row.add_widget(Picture([picture["image"]] if picture else [], page=(picture or {}).get("page", ""),
-                                   height=110))
+                                   height=150))
         box.add_widget(row)
         links: list[str] = []
         parts = []
@@ -227,8 +217,12 @@ class FoundScreen(Page):
         if records:
             parts.append(f"Museum record{'s' if len(records) > 1 else ''}: "
                          + ", ".join(link(r.get("source") or "Museum", r.get("url"), links) for r in records))
-        box.add_widget(Text(markup_text="\n".join(parts), links=links))
-        box.add_widget(AppButton("Remove from Found", lambda: self.remove(entry, item), kind="secondary", height=36))
+        text = Text(markup_text="\n".join(parts), links=links)
+        if several:  # each item has its own Remove; the one at the bottom removes them all
+            box.add_widget(beside(text, IconButton("unfound", "Remove", lambda: self.remove(entry, item),
+                                                   kind="danger_soft")))
+        else:
+            box.add_widget(text)
         return box
 
     def remove(self, entry: dict, item: dict | None) -> None:
@@ -260,15 +254,15 @@ class PhotosScreen(Page):
         if not photos:
             self.body.add_widget(Text("No saved photos."))
         for photo in photos:
-            card = Card()
+            card = Card(spacing=8)
             card.add_widget(Picture([photo["url"]], height=200))
-            card.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
-            card.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
-            row = Row(height=40)
-            row.add_widget(AppButton("Open the chat", lambda p=photo: _app().go("chat", chat_id=p["chat_id"]),
-                                     kind="secondary", height=40))
-            row.add_widget(AppButton("Remove", lambda p=photo: self.remove(p), kind="danger", height=40))
-            card.add_widget(row)
+            texts = Column(spacing=2)
+            texts.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
+            texts.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
+            card.add_widget(beside(texts,
+                                   IconButton("chats", "Chat", lambda p=photo: _app().go("chat", chat_id=p["chat_id"])),
+                                   IconButton("delete", "Remove", lambda p=photo: self.remove(p), kind="danger_soft",
+                                              width=72)))
             self.body.add_widget(card)
 
     def remove(self, photo: dict) -> None:
@@ -288,7 +282,7 @@ class SettingsScreen(Page):
 
     def show(self, settings: dict) -> None:
         self.body.clear_widgets()
-        self.body.add_widget(Text("Changes apply from your next message.", color=MUTED))
+        self.body.add_widget(Text("A change of AI model applies from your next message.", color=MUTED))
         models = settings.get("models") or {}
         card = Card()
         card.add_widget(Text("AI model", size=18, bold=True))
@@ -309,6 +303,16 @@ class SettingsScreen(Page):
                                  "camera data), shown only to you, and deleted when you delete the chat. Applies to "
                                  "photos you send from now on.", size=13, color=MUTED))
             self.body.add_widget(card)
+        zone = settings.get("timezone") or timezones.DEFAULT
+        if zone != _app().storage.timezone:
+            _app().storage.timezone = zone
+        card = Card()
+        card.add_widget(Text("Timezone", size=18, bold=True))
+        card.add_widget(Text("The times in the app and on the website are shown in this timezone.", size=13,
+                             color=MUTED))
+        card.add_widget(AppButton(f"{icon('timezone', 20)}  {zone.replace('_', ' ')}", self.choose_timezone,
+                                  kind="secondary", markup=True))
+        self.body.add_widget(card)
         card = Card()
         card.add_widget(Text("Your account", size=18, bold=True))
         card.add_widget(Text("Clear all data in the account deletes all your chats, your Found list, your saved "
@@ -342,6 +346,46 @@ class SettingsScreen(Page):
 
     def store_photos(self, on: bool) -> None:
         run(lambda: _app().api.store_photos(on), None, lambda e: (message(str(e)), self.open()))
+
+    def choose_timezone(self) -> None:
+        """A search box and the matching zones: a tap saves one (on the server, for the website too)."""
+        view = ModalView(size_hint=(.92, .8), auto_dismiss=True, background_color=(0, 0, 0, .45))
+        card = Card(padding=14, spacing=8)
+        card.size_hint_y = 1
+        card.unbind(minimum_height=card.setter("height"))
+        card.add_widget(Text("Timezone", size=18, bold=True))
+        search = TextInput(hint_text="Search, e.g. Berlin or New York", multiline=False, size_hint_y=None,
+                           height=dp(44))
+        card.add_widget(search)
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        results = Column(spacing=4)
+        scroll.add_widget(results)
+        card.add_widget(scroll)
+        view.add_widget(card)
+
+        def chosen(zone: str) -> None:
+            view.dismiss()
+
+            def saved(value):
+                _app().storage.timezone = value
+                self.open()
+            run(lambda: _app().api.set_timezone(zone), saved, lambda e: message(str(e)))
+
+        current = _app().storage.timezone or timezones.DEFAULT
+
+        def fill(*_):
+            results.clear_widgets()
+            zones = timezones.matching(search.text)
+            if not search.text.strip():  # the current one first, then Berlin and UTC, then all from A
+                zones = list(dict.fromkeys([current, timezones.DEFAULT, "UTC", *zones]))
+            if not zones:
+                results.add_widget(Text("No timezone matches.", color=MUTED))
+            for zone in zones:
+                results.add_widget(AppButton(zone.replace("_", " "), lambda z=zone: chosen(z),
+                                             kind="secondary" if zone == current else "choice", height=40))
+        search.bind(text=fill)
+        fill()
+        view.open()
 
     def clear(self) -> None:
         dialog("Clear all data in the account?", "All your chats, your Found list, your saved photos, your usage "

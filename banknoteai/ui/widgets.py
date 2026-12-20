@@ -1,9 +1,10 @@
-"""Shared widgets in the website's colours: wrapped text with links, buttons, cards, pictures loaded in the
-background, dialogs, and running a call off the screen's thread."""
+"""Shared widgets in the website's colours: wrapped text with links, buttons, icon buttons, cards, pictures loaded in
+the background, dialogs, and running a call off the screen's thread."""
 
 from __future__ import annotations
 
 import io
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -11,9 +12,11 @@ from collections.abc import Callable
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
-from kivy.graphics import Color, RoundedRectangle
+from kivy.core.text import LabelBase
+from kivy.graphics import Color, Line, RoundedRectangle
 from kivy.metrics import dp, sp
 from kivy.properties import ListProperty, StringProperty
+from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.image import Image
@@ -22,7 +25,7 @@ from kivy.uix.modalview import ModalView
 from kivy.utils import get_color_from_hex as hex_color
 
 from banknoteai import android_bridge
-from banknoteai.markup import to_markup
+from banknoteai.markup import escape, to_markup
 
 PAPER = hex_color("#f6f1e5")
 CARD = hex_color("#fffdf8")
@@ -35,6 +38,17 @@ GREEN_SOFT = hex_color("#e3eee6")
 GOLD_PALE = hex_color("#f6eed6")
 DANGER = hex_color("#9f2f27")
 DANGER_SOFT = hex_color("#fbe9e6")
+
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
+# Google's Material Icons (assets/MaterialIcons-LICENSE.txt), the same icons as the website's menu.
+LabelBase.register("Icons", os.path.join(ASSETS, "MaterialIcons-Regular.ttf"))
+ICONS = {"chats": "\ue0bf", "found": "\ue866", "photos": "\ue413", "settings": "\ue8b8", "add": "\ue145",
+         "back": "\ue5c4", "delete": "\ue92e", "unfound": "\ue59a", "timezone": "\ue8b5", "check": "\ue5ca"}
+
+
+def icon(name: str, size: float = 24) -> str:
+    """The icon as markup, for a Label or Button with markup=True."""
+    return f"[font=Icons][size={size}sp]{ICONS[name]}[/size][/font]"
 
 
 def dps(value):
@@ -92,21 +106,49 @@ class Text(Label):
 
 
 class AppButton(Button):
-    """kind: primary (green), confirm (green, bold), secondary (outline), danger (red), choice (pale)."""
+    """kind: primary (green), confirm (green, bold), secondary (pale green), danger (red), danger_soft (pale red),
+    choice (pale gold). Rounded; a little darker while pressed. fill and color can be changed later (the menu)."""
+
+    fill = ListProperty(GREEN)
+    COLOURS = {"primary": (GREEN, (1, 1, 1, 1)), "confirm": (GREEN_MID, (1, 1, 1, 1)),
+               "secondary": (GREEN_SOFT, GREEN), "danger": (DANGER, (1, 1, 1, 1)), "danger_soft": (DANGER_SOFT, DANGER),
+               "choice": (GOLD_PALE, INK)}
 
     def __init__(self, text: str, on_press: Callable | None = None, kind: str = "primary", height: float = 46,
-                 **kwargs):
-        colours = {"primary": (GREEN, (1, 1, 1, 1)), "confirm": (GREEN_MID, (1, 1, 1, 1)),
-                   "secondary": (GREEN_SOFT, GREEN), "danger": (DANGER, (1, 1, 1, 1)),
-                   "choice": (GOLD_PALE, INK)}
-        background, colour = colours[kind]
+                 radius: float = 8, **kwargs):
+        background, colour = self.COLOURS[kind]
         kwargs.setdefault("size_hint_y", None)
-        super().__init__(text=text, background_normal="", background_down="", background_color=background,
+        super().__init__(text=text, background_normal="", background_down="", background_color=(0, 0, 0, 0),
                          color=colour, font_size=sp(15), bold=kind in ("primary", "confirm", "danger"),
                          height=dp(height), halign="center", valign="middle", **kwargs)
+        self.fill = background
+        with self.canvas.before:
+            self._colour = Color(*background)
+            self._shape = RoundedRectangle(radius=[dp(radius)])
+        self.bind(pos=self._draw, size=self._draw, fill=self._draw, state=self._draw)
         self.bind(size=lambda *_: setattr(self, "text_size", (self.width - dp(12), None)))
         if on_press is not None:
             self.bind(on_release=lambda *_: on_press())
+
+    def _draw(self, *_):
+        shade = .85 if self.state == "down" else 1
+        self._colour.rgba = (self.fill[0] * shade, self.fill[1] * shade, self.fill[2] * shade, self.fill[3])
+        self._shape.pos, self._shape.size = self.pos, self.size
+
+
+class IconButton(AppButton):
+    """An icon with its name in small print below it (the bottom menu, a card's actions). label is the name."""
+
+    def __init__(self, name: str, label: str, on_press: Callable | None = None, kind: str = "secondary",
+                 width: float | None = 64, height: float = 54, icon_size: float = 24, **kwargs):
+        if width is not None:
+            kwargs.setdefault("size_hint_x", None)
+            kwargs["width"] = dp(width)
+        super().__init__(f"{icon(name, icon_size)}\n[size=11sp]{escape(label)}[/size]", on_press, kind=kind,
+                         height=height, markup=True, **kwargs)
+        self.label = label
+        self.bold = False
+        self.line_height = 1.05
 
 
 class Card(BoxLayout):
@@ -122,11 +164,14 @@ class Card(BoxLayout):
         with self.canvas.before:
             self._colour = Color(*self.background)
             self._shape = RoundedRectangle(radius=[dp(10)])
+            Color(*LINE)  # a thin border, as on the website: each card's edge is clear on the paper
+            self._border = Line(width=dp(.7))
         self.bind(pos=self._draw, size=self._draw, background=self._draw)
 
     def _draw(self, *_):
         self._colour.rgba = self.background
         self._shape.pos, self._shape.size = self.pos, self.size
+        self._border.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(10))
 
 
 class Column(BoxLayout):
@@ -142,6 +187,24 @@ class Row(BoxLayout):
     def __init__(self, height=46, spacing=8, **kwargs):
         super().__init__(orientation="horizontal", size_hint_y=None, height=dp(height), spacing=dp(spacing),
                          **kwargs)
+
+
+def beside(left, *buttons, gap: float = 8) -> BoxLayout:
+    """left (text that grows downwards) with buttons on its right, centred beside it: a card's actions."""
+    line = BoxLayout(size_hint_y=None, spacing=dp(gap))
+    left.pos_hint = {"center_y": .5}
+    line.add_widget(left)
+    tallest = max((b.height for b in buttons), default=0)
+    for button in buttons:
+        holder = AnchorLayout(size_hint_x=None, width=button.width)
+        holder.add_widget(button)
+        line.add_widget(holder)
+
+    def fit(*_):
+        line.height = max(left.height, tallest)
+    left.bind(height=fit)
+    fit()
+    return line
 
 
 # --- Pictures ----------------------------------------------------------------------------------------------------------
