@@ -1,0 +1,6 @@
+# Run in Linux (Docker, GitHub Actions) or Git Bash: LF on every checkout, also on Windows.
+*.sh text eol=lf
+Makefile text eol=lf
+*.Dockerfile text eol=lf
+*.spec text eol=lf
+.env.example text eol=lf
