@@ -302,9 +302,13 @@ def test_the_timezone_is_chosen_in_settings_and_saved_on_the_server(app):
     from kivy.uix.textinput import TextInput
     from kivy.core.window import Window
 
+    from banknoteai import __version__
+
     app.go("settings")
     screen = app.screens.get_screen("settings")
     assert "Timezone" in texts(screen) and app.storage.timezone == "Europe/Berlin"
+    assert f"BanknoteAI {__version__}" in texts(screen) and "Kostiantyn Lozhkin" in texts(screen)
+    assert "https://lozhkin.dev" in [url for w in screen.walk() for url in getattr(w, "links", [])]
     press(screen, "[font=Icons]")  # the button with the current zone
     view = next(w for w in Window.children if isinstance(w, ModalView))
     search = next(w for w in view.walk() if isinstance(w, TextInput))

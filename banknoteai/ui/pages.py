@@ -14,7 +14,7 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
-from banknoteai import android_bridge, timezones
+from banknoteai import __version__, android_bridge, timezones
 from banknoteai.chatlogic import delete_choices, found_tag
 from banknoteai.config import SITE_URL
 from banknoteai.markup import escape, link
@@ -282,6 +282,9 @@ class SettingsScreen(Page):
 
     def show(self, settings: dict) -> None:
         self.body.clear_widgets()
+        links: list[str] = []
+        made = f"BanknoteAI {__version__}  ·  Made by {link('Kostiantyn Lozhkin', 'https://lozhkin.dev', links)}"
+        self.body.add_widget(Text(markup_text=made, links=links, size=13, color=MUTED))
         self.body.add_widget(Text("A change of AI model applies from your next message.", color=MUTED))
         models = settings.get("models") or {}
         card = Card()
