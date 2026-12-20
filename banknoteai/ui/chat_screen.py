@@ -59,9 +59,9 @@ def credits_line(credits: list[dict], links: list[str]) -> str:
 
 
 def pictures_row(images: list[str], links: list[str] | None, fallbacks: list[str] | None,
-                 height: float = 120, own: str = "") -> GridLayout:
-    """The item's pictures (front, back). One that does not load goes; when none is left, ONE stand-in: the
-    customer's own photo from earlier in the chat (own), marked "Your photo", else "No image"."""
+                 height: float = 120) -> GridLayout:
+    """The item's pictures (front, back). One that does not load goes; when none is left, ONE "No image" (never the
+    customer's own photo: next to a result it reads as that result's picture)."""
     row = GridLayout(cols=2, size_hint_y=None, height=dp(height), spacing=dp(6))
 
     def gone(picture):
@@ -69,7 +69,7 @@ def pictures_row(images: list[str], links: list[str] | None, fallbacks: list[str
         if picture.parent is row:
             row.remove_widget(picture)
             if not row.children:
-                row.add_widget(stand_in(own, height))
+                row.add_widget(Picture([], height=height))
     for i, src in enumerate(images[:2]):
         sources = [src, (fallbacks or [None, None])[i] if i < len(fallbacks or []) else None]
         page = (links or [None, None])[i] if i < len(links or []) else None
@@ -77,18 +77,8 @@ def pictures_row(images: list[str], links: list[str] | None, fallbacks: list[str
         if not getattr(picture, "lost", False):
             row.add_widget(picture)
     if not row.children:
-        row.add_widget(stand_in(own, height))
+        row.add_widget(Picture([], height=height))
     return row
-
-
-def stand_in(own: str, height: float):
-    """For an item without a picture: the customer's own photo with "Your photo" under it, else "No image"."""
-    if not own:
-        return Picture([], height=height)
-    box = Column(spacing=2)
-    box.add_widget(Picture([own], height=height - 22))
-    box.add_widget(Text("Your photo", color=MUTED, size=12))
-    return box
 
 
 def own_photos_row(photos: list[str]) -> GridLayout:
@@ -182,8 +172,7 @@ class ItemCard(Card):
         self.screen, self.picker, self.item = screen, picker, item
         self.number = item.get("number")
         self.mine = False
-        self.own = screen.own_photo  # the customer's photo from before this list: the stand-in for no picture
-        self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"), own=self.own)
+        self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"))
         self.add_widget(self.pictures)
         self.about = Text("")
         self.add_widget(self.about)
@@ -248,8 +237,7 @@ class ItemCard(Card):
                 self.item["credits"] = found["credits"]
             index = self.children.index(self.pictures)
             self.remove_widget(self.pictures)
-            self.pictures = pictures_row(self.item["images"], self.item["links"], self.item["fallbacks"],
-                                         own=self.own)
+            self.pictures = pictures_row(self.item["images"], self.item["links"], self.item["fallbacks"])
             self.add_widget(self.pictures, index=index)
         self.render()
 
@@ -360,7 +348,6 @@ class ChatScreen(Screen):
         self.waiting = False
         self.pickers: list[PickerView] = []
         self.photos: list[bytes] = []
-        self.own_photo = ""  # the customer's latest saved photo in this chat (a stand-in for a result's picture)
 
         layout = BoxLayout(orientation="vertical", padding=(dp(10), dp(8)), spacing=dp(6))
         head = Row(height=52)
@@ -393,7 +380,6 @@ class ChatScreen(Screen):
         self.messages.clear_widgets()
         self.buttons.clear_widgets()
         self.pickers, self.photos, self.waiting = [], [], False
-        self.own_photo = ""
         self.title.text = ""
         self.messages.add_widget(Text("Loading…", color=MUTED))
         run(lambda: _api().chat(self.chat_id), self.show_view, self.failed_to_open)
@@ -405,7 +391,6 @@ class ChatScreen(Screen):
 
     def show_view(self, view: dict):
         self.messages.clear_widgets()
-        self.own_photo = ""
         self.title.text = escape(view.get("title") or "New chat")
         self.kind, self.found_count = view.get("kind"), view.get("found_count") or 0
         self.photos_available, self.store_photos = bool(view.get("photos")), bool(view.get("store_photos"))
@@ -430,7 +415,6 @@ class ChatScreen(Screen):
             widget = self.bubble(message.get("role", "assistant"), message.get("text") or "")
             if message.get("photos"):
                 widget.add_widget(own_photos_row(message["photos"]))
-                self.own_photo = message["photos"][0]
         self.messages.add_widget(widget)
         if active:
             self.enrich(widget)
