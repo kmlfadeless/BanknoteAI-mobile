@@ -5,7 +5,7 @@ package.domain = dev.lozhkin
 source.dir = .
 source.include_exts = py,png,xml
 source.include_patterns = assets/*.png
-source.exclude_dirs = tests,bin,.buildozer,.github,.venv
+source.exclude_dirs = tests,bin,.buildozer,.github,.venv,ci,scripts,dist,keys,.idea
 version.regex = __version__ = ["'](.*)["']
 version.filename = %(source.dir)s/banknoteai/__init__.py
 # Pinned: python-for-android builds each of these from its own recipe (pillow: shrinking photos before upload).
@@ -21,7 +21,9 @@ fullscreen = 0
 android.permissions = INTERNET
 android.api = 35
 android.minapi = 29
-android.archs = arm64-v8a, armeabi-v7a
+# 64-bit phones only (nearly all with Android 10 or newer). A second architecture breaks python-for-android's shared
+# pip environment on its second pass, and doubles the size.
+android.archs = arm64-v8a
 android.accept_sdk_license = True
 android.allow_backup = False
 # The sign-in link from the browser (banknoteai://signed-in) comes back to the running app.
@@ -29,7 +31,12 @@ android.manifest.intent_filters = intent_filters.xml
 android.manifest.launch_mode = singleTask
 android.release_artifact = apk
 android.debug_artifact = apk
+# Pinned, so a build does not change when python-for-android does.
+p4a.branch = v2026.05.09
 
 [buildozer]
+# Overridden in the build image (BUILDOZER_BUILD_DIR, BUILDOZER_BIN_DIR), so the build stays out of the source.
+build_dir = ./.buildozer
+bin_dir = ./bin
 log_level = 2
 warn_on_root = 0

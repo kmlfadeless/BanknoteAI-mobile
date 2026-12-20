@@ -48,5 +48,21 @@ from the page into the field on the sign-in screen.
 
 ## Building the APK
 
-`buildozer.spec` holds the Android settings (Buildozer and python-for-android). The release build runs in GitHub
-Actions; see `.github/workflows/`.
+`buildozer.spec` holds the Android settings (Buildozer and python-for-android, pinned). The build runs in Docker
+(`ci/build.Dockerfile`), the same locally and in GitHub Actions. Commands (from PowerShell or Git Bash; Git for Windows and Docker needed):
+
+| Command | What it does |
+|---|---|
+| `make keystore` | Once: makes the upload key `keys/banknoteai.jks` and asks for its passwords |
+| `make apk` | Builds the signed APK with the key from `.env`: `dist/banknoteai-<version>.apk` and its `.sha256` |
+| `make github-secrets` | Sends the signing values from `.env` to the repository's GitHub secrets (needs `gh`) |
+| `make test` | The tests |
+
+`.env` (from `.env.example`), `keys/` and `dist/` stay out of git. Keep a copy of the keystore file and its
+passwords somewhere safe: Android installs an update only when it is signed with the same key.
+
+The first build downloads the Android SDK and NDK and compiles Python, Kivy and Pillow (about half an hour); they are
+kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
+
+**A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
+`Release APK` checks that the tag is the version, builds and signs the APK and keeps it as the run's artifact.

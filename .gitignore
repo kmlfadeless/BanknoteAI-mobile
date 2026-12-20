@@ -7,3 +7,6 @@ __pycache__/
 *.keystore
 *.jks
 .idea/
+dist/
+keys/
+.env
