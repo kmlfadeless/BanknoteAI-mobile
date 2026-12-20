@@ -118,16 +118,17 @@ class SignInScreen(Page):
             lambda error: self.show(str(error)))
 
     @mainthread
-    def account_chosen(self, id_token: str | None, why: str) -> None:
+    def account_chosen(self, id_token: str | None, why: str, detail: str = "") -> None:
         if id_token:
             self.show("Signing in…")
             run(lambda: _app().api.google_sign_in(id_token), lambda _user: _app().signed_in(),
                 lambda error: self.show(str(error)))
         elif why == "cancelled":
             self.show("")
-        else:
+        else:  # the reason stays on the screen (behind the tab): it tells what Google refused
             self.sign_in_in_browser()
-            self.show("Google's account list is not available on this phone: continue in the sign-in tab.")
+            self.show("Google's account list is not available on this phone: continue in the sign-in tab."
+                      + (f"\n\n({detail})" if detail else ""))
 
     def sign_in_in_browser(self) -> None:
         verifier = new_verifier()

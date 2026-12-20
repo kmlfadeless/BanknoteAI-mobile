@@ -94,12 +94,13 @@ def google_sign_in_available() -> bool:
     return ANDROID
 
 
-def google_id_token(client_id: str, nonce: str, done: Callable[[str | None, str], None]) -> None:
-    """Shows the phone's Google account sheet. done(id_token, "") on success, or done(None, why) with why
+def google_id_token(client_id: str, nonce: str, done: Callable[[str | None, str, str], None]) -> None:
+    """Shows the phone's Google account sheet. done(id_token, "", "") on success, or done(None, why, detail) with why
     "cancelled" (the customer closed it) or "unavailable" (no Google Play services, no Google account, an error:
-    the browser sign-in is the way then). done is called on Android's thread."""
+    the browser sign-in is the way then), and detail the error's name and Google's message (never the token).
+    done is called on Android's thread."""
     if not ANDROID:
-        done(None, "unavailable")
+        done(None, "unavailable", "")
         return
     _show_account_sheet(client_id, nonce, done)  # pragma: no cover - phone only
 
@@ -116,30 +117,36 @@ if ANDROID:  # pragma: no cover - phone only
             super().__init__()
             self.done = done
 
-        def _finish(self, token, why):
+        def _finish(self, token, why, detail=""):
             if self in _callbacks:
                 _callbacks.remove(self)
-            self.done(token, why)
+            self.done(token, why, detail)
 
         @java_method("(Ljava/lang/Object;)V")
         def onResult(self, response):
             try:
                 credential = cast("androidx.credentials.GetCredentialResponse", response).getCredential()
                 if credential.getType() != GOOGLE_ID_TOKEN_TYPE:
-                    self._finish(None, "unavailable")
+                    self._finish(None, "unavailable", f"credential type {credential.getType()}")
                     return
                 token = _kotlin_static("com.google.android.libraries.identity.googleid.GoogleIdTokenCredential",
                                        "createFrom", credential.getData())
                 self._finish(token.getIdToken(), "")
             except Exception as error:
                 log.warning("reading the Google sign-in failed: %s", type(error).__name__)
-                self._finish(None, "unavailable")
+                self._finish(None, "unavailable", f"reading the answer: {type(error).__name__}: {error}"[:300])
 
         @java_method("(Ljava/lang/Object;)V")
         def onError(self, error):
             name = error.getClass().getName() if error is not None else ""
-            log.info("Google account sheet: %s", name.rsplit(".", 1)[-1])
-            self._finish(None, "cancelled" if name.endswith("GetCredentialCancellationException") else "unavailable")
+            try:
+                message = error.getMessage() or ""
+            except Exception:
+                message = ""
+            detail = f"{name.rsplit('.', 1)[-1]}: {message}"[:300]
+            log.info("Google account sheet: %s", detail)
+            self._finish(None, "cancelled" if name.endswith("GetCredentialCancellationException") else "unavailable",
+                         detail)
 
     def _kotlin_static(class_name: str, method: str, *args):
         """A Kotlin companion's function: as a static method (@JvmStatic), else through the Companion field."""
@@ -164,7 +171,7 @@ if ANDROID:  # pragma: no cover - phone only
             manager.getCredentialAsync(activity, request, None, activity.getMainExecutor(), callback)
         except Exception as error:
             log.warning("Google account sheet failed: %s", type(error).__name__)
-            done(None, "unavailable")
+            done(None, "unavailable", f"opening: {type(error).__name__}: {error}"[:300])
 
 
 # --- The sign-in link ------------------------------------------------------------------------------------------------

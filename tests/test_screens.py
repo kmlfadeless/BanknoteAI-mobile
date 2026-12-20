@@ -327,7 +327,7 @@ def phone(app, monkeypatch):
     """The account sheet as on a phone with Google Play services: answer is what the customer does there."""
     from banknoteai import android_bridge
 
-    sheet = {"answer": ("id-token", ""), "shown": []}
+    sheet = {"answer": ("id-token", "", ""), "shown": []}
 
     def show(client_id, nonce, done):
         sheet["shown"].append((client_id, nonce))
@@ -356,12 +356,12 @@ def test_a_closed_account_sheet_stays_and_a_missing_one_falls_back_to_the_tab(ap
     from kivy.clock import Clock
 
     screen = app.screens.get_screen("signin")
-    phone["answer"] = (None, "cancelled")
+    phone["answer"] = (None, "cancelled", "GetCredentialCancellationException: closed")
     press(screen, "Sign in with Google")
     Clock.tick()
     assert app.screens.current == "signin" and not app.opened
-    phone["answer"] = (None, "unavailable")
+    phone["answer"] = (None, "unavailable", "GetCredentialUnknownException: [28444] Developer console is not set up")
     press(screen, "Sign in with Google")
     Clock.tick()
     assert app.opened and "/app/login?challenge=" in app.opened[-1] and app.storage.verifier
-    assert "continue in the sign-in tab" in texts(screen)
+    assert "continue in the sign-in tab" in texts(screen) and "28444" in texts(screen) and "Developer console" in texts(screen)
