@@ -85,6 +85,88 @@ def system_bar_insets() -> tuple[int, int]:
         return 0, 0
 
 
+# --- Google's account sheet (Credential Manager) ------------------------------------------------------------------
+GOOGLE_ID_TOKEN_TYPE = "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"
+_callbacks: list = []  # pyjnius callbacks must stay referenced until Android calls them
+
+
+def google_sign_in_available() -> bool:
+    return ANDROID
+
+
+def google_id_token(client_id: str, nonce: str, done: Callable[[str | None, str], None]) -> None:
+    """Shows the phone's Google account sheet. done(id_token, "") on success, or done(None, why) with why
+    "cancelled" (the customer closed it) or "unavailable" (no Google Play services, no Google account, an error:
+    the browser sign-in is the way then). done is called on Android's thread."""
+    if not ANDROID:
+        done(None, "unavailable")
+        return
+    _show_account_sheet(client_id, nonce, done)  # pragma: no cover - phone only
+
+
+if ANDROID:  # pragma: no cover - phone only
+    from android.runnable import run_on_ui_thread
+    from jnius import PythonJavaClass, java_method
+
+    class _CredentialCallback(PythonJavaClass):
+        __javainterfaces__ = ["androidx/credentials/CredentialManagerCallback"]
+        __javacontext__ = "app"
+
+        def __init__(self, done):
+            super().__init__()
+            self.done = done
+
+        def _finish(self, token, why):
+            if self in _callbacks:
+                _callbacks.remove(self)
+            self.done(token, why)
+
+        @java_method("(Ljava/lang/Object;)V")
+        def onResult(self, response):
+            try:
+                credential = cast("androidx.credentials.GetCredentialResponse", response).getCredential()
+                if credential.getType() != GOOGLE_ID_TOKEN_TYPE:
+                    self._finish(None, "unavailable")
+                    return
+                token = _kotlin_static("com.google.android.libraries.identity.googleid.GoogleIdTokenCredential",
+                                       "createFrom", credential.getData())
+                self._finish(token.getIdToken(), "")
+            except Exception as error:
+                log.warning("reading the Google sign-in failed: %s", type(error).__name__)
+                self._finish(None, "unavailable")
+
+        @java_method("(Ljava/lang/Object;)V")
+        def onError(self, error):
+            name = error.getClass().getName() if error is not None else ""
+            log.info("Google account sheet: %s", name.rsplit(".", 1)[-1])
+            self._finish(None, "cancelled" if name.endswith("GetCredentialCancellationException") else "unavailable")
+
+    def _kotlin_static(class_name: str, method: str, *args):
+        """A Kotlin companion's function: as a static method (@JvmStatic), else through the Companion field."""
+        java_class = autoclass(class_name)
+        try:
+            return getattr(java_class, method)(*args)
+        except Exception:
+            return getattr(java_class.Companion, method)(*args)
+
+    @run_on_ui_thread
+    def _show_account_sheet(client_id: str, nonce: str, done) -> None:
+        try:
+            activity = PythonActivity.mActivity
+            option = autoclass("com.google.android.libraries.identity.googleid.GetGoogleIdOption$Builder")() \
+                .setFilterByAuthorizedAccounts(False).setServerClientId(client_id).setNonce(nonce) \
+                .setAutoSelectEnabled(False).build()
+            request = autoclass("androidx.credentials.GetCredentialRequest$Builder")() \
+                .addCredentialOption(option).build()
+            manager = _kotlin_static("androidx.credentials.CredentialManager", "create", activity)
+            callback = _CredentialCallback(done)
+            _callbacks.append(callback)
+            manager.getCredentialAsync(activity, request, None, activity.getMainExecutor(), callback)
+        except Exception as error:
+            log.warning("Google account sheet failed: %s", type(error).__name__)
+            done(None, "unavailable")
+
+
 # --- The sign-in link ------------------------------------------------------------------------------------------------
 def start(on_link: Callable[[str], None]) -> str | None:
     """Listens for the sign-in link (on_link gets every banknoteai:// link received later) and for the camera and

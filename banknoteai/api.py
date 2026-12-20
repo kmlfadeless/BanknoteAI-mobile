@@ -48,6 +48,16 @@ class Api:
         self.tokens.set(data["token"])
         return data["user"]
 
+    def google_nonce(self) -> str:
+        """A single-use nonce for the phone's Google account sheet."""
+        return self._send("POST", "/api/app/google/nonce", auth=False)["nonce"]
+
+    def google_sign_in(self, id_token: str) -> dict:
+        """Google's ID token from the account sheet → the app token (kept) and the account."""
+        data = self._send("POST", "/api/app/google", json={"id_token": id_token}, auth=False)
+        self.tokens.set(data["token"])
+        return data["user"]
+
     def me(self) -> dict:
         return self._send("GET", "/api/app/me")["user"]
 

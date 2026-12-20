@@ -1,4 +1,4 @@
-"""The app: the screens, the menu at the bottom, the room for Android's bars, the sign-in link, the Back key and the
+"""The app: the screens, the menu at the bottom, the room for Android's bars, the sign-in, the Back key and the
 customer's timezone."""
 
 from __future__ import annotations
@@ -117,15 +117,16 @@ class BanknoteApp(App):
         self.go("signin")
         self.screens.get_screen("signin").show("Signing in…")
 
-        def signed_in(_user):
-            self.storage.verifier = None
-            self.load_timezone()
-            self.go("chats")
-
         def failed(error):
             self.storage.verifier = None
             self.screens.get_screen("signin").show(str(error))
-        widgets.run(lambda: self.api.exchange(code, verifier), signed_in, failed)
+        widgets.run(lambda: self.api.exchange(code, verifier), lambda _user: self.signed_in(), failed)
+
+    def signed_in(self) -> None:
+        """After either sign-in (the account sheet or the browser tab): the chat list."""
+        self.storage.verifier = None
+        self.load_timezone()
+        self.go("chats")
 
     def signed_out(self) -> None:
         self.storage.set(None)

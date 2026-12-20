@@ -73,6 +73,8 @@ class FakeApi:
                                     "chosen": "m1", "default": "m1"}, "store_photos": True, "photos": True,
                          "has_photos": True, "timezone": self.zone},
             "set_timezone": self.zone,
+            "google_nonce": "nonce-1",
+            "google_sign_in": {"name": "Ann", "email": "ann@example.org"},
             "details": {"more": [["Country", "Demo Republic"]], "figures_label": "Printing figures",
                         "figures": None, "about": "A red note."},
             "figures": {"figures": "1,000,000"},
@@ -255,7 +257,7 @@ def test_sign_in_opens_the_browser_with_the_challenge_and_keeps_the_verifier(app
     from banknoteai.pkce import challenge_of
 
     app.go("signin")
-    press(app.screens.get_screen("signin"), "Sign in with Google")
+    press(app.screens.get_screen("signin"), "Sign in with Google")  # on a computer: the browser sign-in
     verifier = app.storage.verifier
     assert verifier and app.opened[-1] == app.api.login_url(challenge_of(verifier))
 
@@ -317,3 +319,49 @@ def test_the_timezone_is_chosen_in_settings_and_saved_on_the_server(app):
     assert [b.text for b in buttons(view)] == ["Asia/Tokyo"]
     press(view, "Asia/Tokyo")
     assert ("set_timezone", ("Asia/Tokyo",), {}) in app.api.calls and app.storage.timezone == "Asia/Tokyo"
+
+
+# --- One-tap sign-in with the phone's Google accounts ------------------------------------------------------------------
+@pytest.fixture
+def phone(app, monkeypatch):
+    """The account sheet as on a phone with Google Play services: answer is what the customer does there."""
+    from banknoteai import android_bridge
+
+    sheet = {"answer": ("id-token", ""), "shown": []}
+
+    def show(client_id, nonce, done):
+        sheet["shown"].append((client_id, nonce))
+        done(*sheet["answer"])
+    monkeypatch.setattr(android_bridge, "google_sign_in_available", lambda: True)
+    monkeypatch.setattr(android_bridge, "google_id_token", show)
+    app.go("signin")
+    return sheet
+
+
+def test_one_tap_sign_in_sends_googles_id_token_and_opens_the_chats(app, phone):
+    from kivy.clock import Clock
+
+    from banknoteai.config import GOOGLE_WEB_CLIENT_ID
+
+    screen = app.screens.get_screen("signin")
+    assert buttons(screen, "Sign in in a browser tab")
+    press(screen, "Sign in with Google")
+    Clock.tick()
+    assert phone["shown"] == [(GOOGLE_WEB_CLIENT_ID, "nonce-1")]
+    assert ("google_sign_in", ("id-token",), {}) in app.api.calls and app.screens.current == "chats"
+    assert not app.opened  # no browser
+
+
+def test_a_closed_account_sheet_stays_and_a_missing_one_falls_back_to_the_tab(app, phone):
+    from kivy.clock import Clock
+
+    screen = app.screens.get_screen("signin")
+    phone["answer"] = (None, "cancelled")
+    press(screen, "Sign in with Google")
+    Clock.tick()
+    assert app.screens.current == "signin" and not app.opened
+    phone["answer"] = (None, "unavailable")
+    press(screen, "Sign in with Google")
+    Clock.tick()
+    assert app.opened and "/app/login?challenge=" in app.opened[-1] and app.storage.verifier
+    assert "continue in the sign-in tab" in texts(screen)

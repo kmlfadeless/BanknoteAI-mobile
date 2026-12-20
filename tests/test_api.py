@@ -59,6 +59,25 @@ def test_sign_in_exchanges_the_code_without_a_token_and_keeps_the_new_one():
     assert tokens.token == "new"
 
 
+def test_one_tap_sign_in_asks_a_nonce_then_sends_googles_id_token_and_keeps_the_new_token():
+    client, tokens = api(Response(data={"nonce": "n1"}),
+                         Response(data={"token": "new", "user": {"name": "Ann", "email": "a@x"}}), token=None)
+    assert client.google_nonce() == "n1"
+    assert client.google_sign_in("id-token") == {"name": "Ann", "email": "a@x"}
+    (m1, u1, k1), (m2, u2, k2) = client.http.sent
+    assert (m1, u1, m2, u2) == ("POST", "https://example.test/api/app/google/nonce",
+                                "POST", "https://example.test/api/app/google")
+    assert k2["json"] == {"id_token": "id-token"} and "Authorization" not in k1["headers"] | k2["headers"]
+    assert tokens.token == "new"
+
+
+def test_a_refused_id_token_keeps_no_token():
+    client, tokens = api(Response(400, {"error": "The Google sign-in has expired. Please try again."}), token=None)
+    with pytest.raises(ApiError, match="expired"):
+        client.google_sign_in("old")
+    assert tokens.token is None
+
+
 def test_calls_carry_the_token_and_never_follow_a_redirect():
     client, _ = api(Response(data={"chats": [{"id": "c1"}]}))
     assert client.chats() == [{"id": "c1"}]

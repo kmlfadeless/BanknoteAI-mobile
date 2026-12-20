@@ -8,7 +8,7 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 
 | Part | Where |
 |---|---|
-| Sign-in: a browser tab inside the app (Custom Tabs), Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
+| Sign-in: the phone's Google account sheet (Credential Manager, one tap); or a browser tab inside the app (Custom Tabs), Google, a one-time code with PKCE. Both end with an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
 | The website's calls (the token, error messages, time limits) | `banknoteai/api.py` |
 | The token and the timezone, in the app's private storage | `banknoteai/storage.py` |
 | Times in the customer's timezone (Settings, as on the website; Europe/Berlin by default) | `banknoteai/timezones.py` |

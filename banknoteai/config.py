@@ -3,6 +3,8 @@
 import os
 
 SITE_URL = os.environ.get("BANKNOTEAI_URL", "https://banknote.lozhkin.dev").rstrip("/")
+# The website's Google client (not a secret): the account sheet issues its ID tokens for it (docs/mobile-app.md).
+GOOGLE_WEB_CLIENT_ID = "510730146288-5d5khrt898o9dh762q8ctlqkitm3qsse.apps.googleusercontent.com"
 APP_LINK = "banknoteai://signed-in"  # the website hands the sign-in code to the app here (docs/mobile-app.md)
 USER_AGENT = "BanknoteAI-Android/0.1 (+https://banknote.lozhkin.dev)"
 

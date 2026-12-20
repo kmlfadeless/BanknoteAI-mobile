@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from kivy.app import App
+from kivy.clock import mainthread
 from kivy.metrics import dp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
@@ -16,7 +17,7 @@ from kivy.uix.textinput import TextInput
 
 from banknoteai import __version__, android_bridge, timezones
 from banknoteai.chatlogic import delete_choices, found_tag
-from banknoteai.config import SITE_URL
+from banknoteai.config import GOOGLE_WEB_CLIENT_ID, SITE_URL
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
 from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
@@ -83,8 +84,15 @@ class SignInScreen(Page):
                                   "the catalog and museum records and shows you the closest matches.",
                                   color=MUTED, halign="center"))
         self.body.add_widget(AppButton("Sign in with Google", self.sign_in))
-        self.body.add_widget(Text("Google's sign-in opens in a browser tab and comes back to the app.", size=13,
-                                  color=MUTED, halign="center"))
+        if android_bridge.google_sign_in_available():
+            self.body.add_widget(Text("Choose one of the Google accounts on this phone.", size=13, color=MUTED,
+                                      halign="center"))
+            self.body.add_widget(AppButton("Sign in in a browser tab", self.sign_in_in_browser, kind="secondary"))
+            self.body.add_widget(Text("For phones without Google Play services, or another Google account.",
+                                      size=13, color=MUTED, halign="center"))
+        else:
+            self.body.add_widget(Text("Google's sign-in opens in a browser tab and comes back to the app.", size=13,
+                                      color=MUTED, halign="center"))
         if not android_bridge.ANDROID:  # on a computer the browser cannot open the app: paste its link
             self.paste = TextInput(hint_text="banknoteai://signed-in?code=…", multiline=False, size_hint_y=None,
                                    height=dp(44))
@@ -100,6 +108,28 @@ class SignInScreen(Page):
         self.status.text = escape(text)
 
     def sign_in(self) -> None:
+        """The phone's Google account sheet (one tap); the browser tab where the phone has none."""
+        if not android_bridge.google_sign_in_available():
+            self.sign_in_in_browser()
+            return
+        self.show("Opening your Google accounts…")
+        run(_app().api.google_nonce,
+            lambda nonce: android_bridge.google_id_token(GOOGLE_WEB_CLIENT_ID, nonce, self.account_chosen),
+            lambda error: self.show(str(error)))
+
+    @mainthread
+    def account_chosen(self, id_token: str | None, why: str) -> None:
+        if id_token:
+            self.show("Signing in…")
+            run(lambda: _app().api.google_sign_in(id_token), lambda _user: _app().signed_in(),
+                lambda error: self.show(str(error)))
+        elif why == "cancelled":
+            self.show("")
+        else:
+            self.sign_in_in_browser()
+            self.show("Google's account list is not available on this phone: continue in the sign-in tab.")
+
+    def sign_in_in_browser(self) -> None:
         verifier = new_verifier()
         _app().storage.verifier = verifier
         android_bridge.open_url(_app().api.login_url(challenge_of(verifier)))
