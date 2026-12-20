@@ -40,6 +40,7 @@ class FakeApi:
     def __init__(self):
         self.calls = []
         self.view = dict(VIEW)
+        self.zone = "Europe/Berlin"  # the server's timezone setting
 
     @staticmethod
     def login_url(challenge):
@@ -48,6 +49,8 @@ class FakeApi:
     def __getattr__(self, name):
         def call(*args, **kwargs):
             self.calls.append((name, args, kwargs))
+            if name == "set_timezone":
+                self.zone = args[0]
             return self.answers(name)
         return call
 
@@ -68,7 +71,8 @@ class FakeApi:
                         "created_at": "2026-12-19T21:00:00+00:00"}],
             "settings": {"models": {"choices": [{"id": "m1", "label": "Model one"}, {"id": "m2", "label": "Two"}],
                                     "chosen": "m1", "default": "m1"}, "store_photos": True, "photos": True,
-                         "has_photos": True},
+                         "has_photos": True, "timezone": self.zone},
+            "set_timezone": self.zone,
             "details": {"more": [["Country", "Demo Republic"]], "figures_label": "Printing figures",
                         "figures": None, "about": "A red note."},
             "figures": {"figures": "1,000,000"},
@@ -117,12 +121,12 @@ def buttons(widget, text=None):
     from kivy.uix.button import Button
 
     found = [w for w in widget.walk() if isinstance(w, Button)]
-    return [b for b in found if text is None or b.text.startswith(text)]
+    return [b for b in found if text is None or getattr(b, "label", b.text).startswith(text)]
 
 
 def press(widget, text):
     matching = buttons(widget, text)
-    assert matching, f"no button {text!r} in {[b.text for b in buttons(widget)]}"
+    assert matching, f"no button {text!r} in {[getattr(b, 'label', b.text) for b in buttons(widget)]}"
     matching[0].dispatch("on_release")
 
 
@@ -254,3 +258,58 @@ def test_sign_in_opens_the_browser_with_the_challenge_and_keeps_the_verifier(app
     press(app.screens.get_screen("signin"), "Sign in with Google")
     verifier = app.storage.verifier
     assert verifier and app.opened[-1] == app.api.login_url(challenge_of(verifier))
+
+
+# --- Icons, cards and the timezone -----------------------------------------------------------------------------------
+def test_the_menu_and_the_card_actions_are_icons_with_their_names(app):
+    from banknoteai.ui.widgets import ICONS, IconButton
+
+    assert [b.label for b in app.menu_buttons.values()] == ["Chats", "Found", "My photos", "Settings"]
+    assert all(isinstance(b, IconButton) and "[font=Icons]" in b.text for b in app.menu_buttons.values())
+    app.go("found")
+    assert app.menu_buttons["found"].fill[:3] != app.menu_buttons["chats"].fill[:3]
+    found = app.screens.get_screen("found")
+    assert ICONS["unfound"] in buttons(found, "Remove all")[0].text and len(buttons(found, "Remove")) == 3
+    press(found, "Chat")
+    assert app.screens.current == "chat"
+    app.go("photos")
+    photos = app.screens.get_screen("photos")
+    assert buttons(photos, "Chat") and buttons(photos, "Remove") and not buttons(photos, "Open the chat")
+
+
+def test_each_chat_card_has_its_own_delete_button_inside_it(app):
+    from banknoteai.ui.pages import Tappable
+
+    app.go("chats")
+    screen = app.screens.get_screen("chats")
+    card = next(w for w in screen.walk() if isinstance(w, Tappable))
+    delete = buttons(card, "Delete")
+    assert len(delete) == 1 and buttons(screen, "New chat")
+    delete[0].dispatch("on_release")
+    assert app.screens.current == "chats"  # a question first, the chat is not opened
+
+
+def test_times_are_shown_in_the_customers_timezone(app):
+    app.go("chats")
+    assert "19 Dec 2026, 22:00 CET" in texts(app.screens.get_screen("chats"))  # 21:00 UTC, Berlin by default
+    app.storage.timezone = "America/New_York"
+    app.go("photos")
+    assert "19 Dec 2026, 16:00 EST" in texts(app.screens.get_screen("photos"))
+
+
+def test_the_timezone_is_chosen_in_settings_and_saved_on_the_server(app):
+    from kivy.uix.modalview import ModalView
+    from kivy.uix.textinput import TextInput
+    from kivy.core.window import Window
+
+    app.go("settings")
+    screen = app.screens.get_screen("settings")
+    assert "Timezone" in texts(screen) and app.storage.timezone == "Europe/Berlin"
+    press(screen, "[font=Icons]")  # the button with the current zone
+    view = next(w for w in Window.children if isinstance(w, ModalView))
+    search = next(w for w in view.walk() if isinstance(w, TextInput))
+    assert [b.text for b in buttons(view)][:3] == ["Europe/Berlin", "UTC", "Africa/Abidjan"]
+    search.text = "tokyo"
+    assert [b.text for b in buttons(view)] == ["Asia/Tokyo"]
+    press(view, "Asia/Tokyo")
+    assert ("set_timezone", ("Asia/Tokyo",), {}) in app.api.calls and app.storage.timezone == "Asia/Tokyo"

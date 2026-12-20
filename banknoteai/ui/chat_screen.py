@@ -24,7 +24,7 @@ from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import escape, link, to_markup
 from banknoteai.photos import PhotoProblem, prepare
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, INK, MUTED, AppButton, Card,
-                                   Column, Picture, Row, Text, dialog, picture_from_bytes, run)
+                                   Column, IconButton, Picture, Row, Text, dialog, picture_from_bytes, run)
 
 MAX_MESSAGE = 2000
 
@@ -329,13 +329,12 @@ class ChatScreen(Screen):
         self.photos: list[bytes] = []
 
         layout = BoxLayout(orientation="vertical", padding=(dp(10), dp(8)), spacing=dp(6))
-        head = Row(height=46)
-        head.add_widget(AppButton("‹ Chats", lambda: App.get_running_app().go("chats"), kind="secondary",
-                                  size_hint_x=None, width=dp(96)))
+        head = Row(height=52)
+        head.add_widget(IconButton("back", "Chats", lambda: App.get_running_app().go("chats"), width=60, height=52))
         self.title = Text("", bold=True, color=GREEN)
         self.title.size_hint_y, self.title.valign = 1, "middle"
         head.add_widget(self.title)
-        head.add_widget(AppButton("Delete", self.delete, kind="danger", size_hint_x=None, width=dp(84)))
+        head.add_widget(IconButton("delete", "Delete", self.delete, kind="danger_soft", width=60, height=52))
         layout.add_widget(head)
 
         self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))

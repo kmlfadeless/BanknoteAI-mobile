@@ -53,6 +53,23 @@ def open_url(url: str) -> None:
     PythonActivity.mActivity.startActivity(intent)  # pragma: no cover
 
 
+def system_bar_insets() -> tuple[int, int]:
+    """(top, bottom): the pixels the status bar and the navigation bar cover. Android 15 lays out apps that target it
+    edge to edge, under both bars; older versions keep the window between them (nothing to leave free)."""
+    if not ANDROID or Build.SDK_INT < 35:
+        return 0, 0
+    try:  # pragma: no cover - phone only
+        insets = PythonActivity.mActivity.getWindow().getDecorView().getRootWindowInsets()
+        if insets is None:
+            return 0, 0
+        kinds = autoclass("android.view.WindowInsets$Type")
+        bars = insets.getInsets(kinds.systemBars() | kinds.displayCutout())
+        return bars.top, bars.bottom
+    except Exception as error:  # pragma: no cover
+        log.warning("reading the system bars failed: %s", type(error).__name__)
+        return 0, 0
+
+
 # --- The sign-in link ------------------------------------------------------------------------------------------------
 def start(on_link: Callable[[str], None]) -> str | None:
     """Listens for the sign-in link (on_link gets every banknoteai:// link received later) and for the camera and

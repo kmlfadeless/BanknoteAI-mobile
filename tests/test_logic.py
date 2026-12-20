@@ -5,7 +5,7 @@ import io
 import pytest
 from PIL import Image
 
-from banknoteai import chatlogic, markup, photos, pkce
+from banknoteai import chatlogic, markup, photos, pkce, timezones
 from banknoteai.storage import Storage
 
 
@@ -108,3 +108,22 @@ def test_the_token_and_verifier_are_kept_in_one_private_file(tmp_path):
     assert again.get() == "t1" and again.verifier == "v1"
     again.set(None)
     assert Storage(str(tmp_path)).get() is None and Storage(str(tmp_path)).verifier == "v1"
+
+
+def test_times_in_the_customers_timezone_berlin_by_default():
+    assert timezones.show("2026-12-19T18:05:00+00:00", None) == "19 Dec 2026, 19:05 CET"
+    assert timezones.show("2026-07-01T08:50:00+00:00", "Europe/Berlin") == "01 Jul 2026, 10:50 CEST"
+    assert timezones.show("2026-12-19T18:05:00+00:00", "Asia/Tokyo") == "20 Dec 2026, 03:05 JST"
+    assert timezones.show("2026-12-19T18:05:00+00:00", "Not/AZone") == "19 Dec 2026, 18:05 UTC"
+    assert timezones.show(None, "UTC") == "" and timezones.show("yesterday", "UTC") == ""
+    assert timezones.matching("new york") == ["America/New_York"] and timezones.matching("berlin") == ["Europe/Berlin"]
+    assert timezones.names()[0] == "UTC" and "US/Eastern" not in timezones.names()
+
+
+def test_the_timezone_is_kept_with_the_account(tmp_path):
+    storage = Storage(str(tmp_path))
+    storage.set("token")
+    storage.timezone = "Asia/Tokyo"
+    assert Storage(str(tmp_path)).timezone == "Asia/Tokyo"
+    storage.timezone = None
+    assert storage.timezone is None and storage.get() == "token"

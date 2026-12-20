@@ -3,13 +3,14 @@ title = BanknoteAI
 package.name = banknoteai
 package.domain = dev.lozhkin
 source.dir = .
-source.include_exts = py,png,xml
-source.include_patterns = assets/*.png
+source.include_exts = py,png,xml,ttf,txt
+source.include_patterns = assets/*.png,assets/*.ttf,assets/*.txt
+source.exclude_patterns = requirements-dev.txt
 source.exclude_dirs = tests,bin,.buildozer,.github,.venv,ci,scripts,dist,keys,.idea
 version.regex = __version__ = ["'](.*)["']
 version.filename = %(source.dir)s/banknoteai/__init__.py
 # Pinned: python-for-android builds each of these from its own recipe (pillow: shrinking photos before upload).
-requirements = python3,kivy==2.3.1,requests,urllib3,certifi,charset-normalizer,idna,pillow,pyjnius,android
+requirements = python3,kivy==2.3.1,requests,urllib3,certifi,charset-normalizer,idna,pillow,pyjnius,android,tzdata
 icon.filename = %(source.dir)s/assets/icon.png
 presplash.filename = %(source.dir)s/assets/presplash.png
 android.presplash_color = #f6f1e5

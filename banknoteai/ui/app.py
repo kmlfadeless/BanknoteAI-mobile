@@ -1,4 +1,5 @@
-"""The app: the screens, the menu at the bottom, the sign-in link and the Back key."""
+"""The app: the screens, the menu at the bottom, the room for Android's bars, the sign-in link, the Back key and the
+customer's timezone."""
 
 from __future__ import annotations
 
@@ -16,10 +17,10 @@ from banknoteai.api import Api
 from banknoteai.pkce import code_from_link
 from banknoteai.storage import Storage
 from banknoteai.ui import widgets
-from banknoteai.ui.widgets import AppButton, Row
+from banknoteai.ui.widgets import ASSETS, IconButton, Row
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
 MENU = (("chats", "Chats"), ("found", "Found"), ("photos", "My photos"), ("settings", "Settings"))
+MENU_HEIGHT = 58
 
 
 class BanknoteApp(App):
@@ -39,25 +40,45 @@ class BanknoteApp(App):
         for screen in (SignInScreen(name="signin"), ChatsScreen(name="chats"), ChatScreen(name="chat"),
                        FoundScreen(name="found"), PhotosScreen(name="photos"), SettingsScreen(name="settings")):
             self.screens.add_widget(screen)
-        self.menu = Row(height=56, spacing=0)
+        self.menu = Row(height=MENU_HEIGHT, spacing=0)
         self.menu_buttons = {}
         for name, label in MENU:
-            button = AppButton(label, lambda n=name: self.go(n), kind="secondary", height=56)
+            button = IconButton(name, label, lambda n=name: self.go(n), width=None, height=MENU_HEIGHT, radius=0)
             self.menu_buttons[name] = button
             self.menu.add_widget(button)
-        root = BoxLayout(orientation="vertical")
-        root.add_widget(self.screens)
-        root.add_widget(self.menu)
-        return root
+        self.root_box = BoxLayout(orientation="vertical")
+        self.root_box.add_widget(self.screens)
+        self.root_box.add_widget(self.menu)
+        Window.bind(on_resize=lambda *_: Clock.schedule_once(self.fit_bars, .2))
+        return self.root_box
+
+    def fit_bars(self, *_args) -> None:
+        """Android 15 draws the app under the status bar and the navigation bar: keep the screens between them."""
+        top, bottom = android_bridge.system_bar_insets()
+        self.root_box.padding = (0, top, 0, bottom)
 
     def on_start(self):
+        self.fit_bars()
+        Clock.schedule_once(self.fit_bars, .5)  # the bars' sizes are known once the window is shown
         link = android_bridge.start(self.received_link)
         if link:
             self.received_link(link)
         elif self.storage.get():
+            self.load_timezone()
             self.go("chats")
         else:
             self.go("signin")
+
+    def load_timezone(self) -> None:
+        """The times are shown in the customer's timezone (Settings, the same as on the website): the last one known
+        at once, then the current one from the server."""
+        def loaded(settings):
+            zone = settings.get("timezone")
+            if zone and zone != self.storage.timezone:
+                self.storage.timezone = zone
+                if self.screens.current in ("chats", "photos"):  # the pages that show times
+                    self.screens.current_screen.open()
+        widgets.run(self.api.settings, loaded, lambda _error: None)
 
     def asset(self, name: str) -> str:
         return os.path.join(ASSETS, name)
@@ -68,10 +89,10 @@ class BanknoteApp(App):
         self.screens.current = name
         signed_in = name != "signin"
         self.menu.opacity, self.menu.disabled = (1, False) if signed_in else (0, True)
-        self.menu.height = dp(56) if signed_in else 0
+        self.menu.height = dp(MENU_HEIGHT) if signed_in else 0
         current = "chats" if name == "chat" else name
         for menu_name, button in self.menu_buttons.items():
-            button.background_color = widgets.GREEN if menu_name == current else widgets.GREEN_SOFT
+            button.fill = widgets.GREEN if menu_name == current else widgets.GREEN_SOFT
             button.color = (1, 1, 1, 1) if menu_name == current else widgets.GREEN
         screen.open(**kwargs)
 
@@ -98,6 +119,7 @@ class BanknoteApp(App):
 
         def signed_in(_user):
             self.storage.verifier = None
+            self.load_timezone()
             self.go("chats")
 
         def failed(error):
@@ -107,4 +129,5 @@ class BanknoteApp(App):
 
     def signed_out(self) -> None:
         self.storage.set(None)
+        self.storage.timezone = None
         Clock.schedule_once(lambda _dt: self.go("signin"))
