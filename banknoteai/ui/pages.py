@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kivy.app import App
-from kivy.clock import mainthread
+from kivy.clock import Clock, mainthread
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
@@ -16,7 +16,7 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
 from banknoteai import __version__, android_bridge, timezones
-from banknoteai.chatlogic import delete_choices, found_tag
+from banknoteai.chatlogic import delete_choices, entry_items, found_tag, near_end
 from banknoteai.config import (AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, SITE_URL,
                                TERMS_URL)
 from banknoteai.markup import escape, link
@@ -99,7 +99,55 @@ class Page(Screen):
     def failed(self, error: Exception) -> None:
         self.body.clear_widgets()
         self.body.add_widget(Text(str(error), color=DANGER))
-        self.body.add_widget(AppButton("Try again", lambda: self.open(), kind="secondary"))
+        self.body.add_widget(AppButton("Try again", lambda: self.again(), kind="secondary"))
+
+    def again(self) -> None:
+        """Try again, Remove: the page as it is shown now asked for once more."""
+        self.open()
+
+
+class PagedPage(Page):
+    """A page of a list the server splits into pages (Found, My photos: 20 items each), with Previous / Next.
+    Only the page shown is asked for, with its pictures."""
+
+    key = ""  # the list in the server's answer
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.page = 1
+
+    def fetch(self, page: int) -> dict: ...
+
+    def open(self, page: int = 1, **_kwargs):
+        self.page = max(int(page), 1)
+        self.scroll.scroll_y = 1
+        self.load(lambda: self.fetch(self.page), self.shown)
+
+    def again(self) -> None:
+        """The same page again: after a removal the server answers with the last page if this one is now empty."""
+        self.open(page=self.page)
+
+    def shown(self, data: dict) -> None:
+        self.page = data.get("page") or 1
+        self.show(data.get(self.key) or [])
+        if (data.get("pages") or 1) > 1:
+            self.body.add_widget(pager(self.page, data["pages"], lambda p: self.open(page=p)))
+
+    def show(self, rows: list[dict]) -> None: ...
+
+
+def pager(page: int, pages: int, go) -> Row:
+    """Previous · "Page X of Y" · Next, compact for a phone; a button that leads nowhere is off."""
+    row = Row(height=40, spacing=6)
+    back = AppButton("Previous", lambda: go(page - 1), kind="secondary", height=40, size_hint_x=None, width=dp(96))
+    back.disabled = page <= 1
+    ahead = AppButton("Next", lambda: go(page + 1), kind="secondary", height=40, size_hint_x=None, width=dp(96))
+    ahead.disabled = page >= pages
+    where = Text(f"Page {page} of {pages}", size=13, color=MUTED, halign="center")
+    where.size_hint_y, where.valign = 1, "middle"
+    for widget in (back, where, ahead):
+        row.add_widget(widget)
+    return row
 
 
 # --- Sign-in -------------------------------------------------------------------------------------------------------------
@@ -190,30 +238,106 @@ class Tappable(ButtonBehavior, Card):
 
 
 class ChatsScreen(Page):
+    """The chats, the last active first: 10 at a time; the next 10 come when the list is scrolled near its end (or
+    with Load more), until the server has no more ("next" is null)."""
+
     title = "Your chats"
+    PAGE = 10
+    MARGIN = 240  # dp from the end of the list: the next page is asked for from here
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.head.add_widget(IconButton("add", "New chat", self.new_chat, kind="primary", width=76, height=52))
+        self.list = Column(spacing=10)
+        self.footer = Column(spacing=6)
+        self.shown: set[str] = set()  # the ids on the list: a chat that moved between pages is not shown twice
+        self.next: str | None = None  # the server's cursor for the next page; None: the list is complete
+        self.fetching = False  # one request for the next page at a time
+        self.keep_top: float | None = None  # while a page is added: the distance scrolled from the top, kept
+        self.scroll.bind(scroll_y=self.scrolled, on_scroll_start=lambda *_: setattr(self, "keep_top", None))
+        self.body.bind(height=self.hold_position)
 
     def open(self, **_kwargs):
-        self.load(_app().api.chats, self.show)
+        self.shown, self.next, self.fetching, self.keep_top = set(), None, False, None
+        self.load(lambda: _app().api.chats(limit=self.PAGE), self.show)
 
-    def show(self, chats: list[dict]) -> None:
+    def reset(self) -> None:
+        super().reset()
+        self.shown, self.next, self.fetching, self.keep_top = set(), None, False, None
+        self.creating = False
+
+    def show(self, page: dict) -> None:
         self.body.clear_widgets()
-        if not chats:
+        self.list.clear_widgets()
+        self.shown = set()
+        self.scroll.scroll_y = 1
+        if not page.get("chats"):
             self.body.add_widget(Text("No chats yet. Start one with New chat.", color=MUTED))
-        for chat in chats:  # one card per chat: a tap opens it, its own Delete is inside it on the right
-            row = Tappable(padding=(12, 8, 8, 8))
-            row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
-            texts = Column(spacing=2)
-            texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
-            found = chat.get("found_count") or 0
-            texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
-                                  size=13, color=MUTED))
-            row.add_widget(beside(texts, IconButton("delete", "Delete", lambda c=chat: self.delete(c),
-                                                    kind="danger_soft", width=60, height=50)))
-            self.body.add_widget(row)
+        self.body.add_widget(self.list)
+        self.body.add_widget(self.footer)
+        self.append(page)
+
+    def append(self, page: dict) -> None:
+        for chat in page.get("chats") or []:
+            if chat.get("id") in self.shown:
+                continue
+            self.shown.add(chat.get("id"))
+            self.list.add_widget(self.card(chat))
+        self.next = page.get("next")
+        self.show_footer()
+
+    def card(self, chat: dict) -> Tappable:
+        """One card per chat: a tap opens it, its own Delete is inside it on the right."""
+        row = Tappable(padding=(12, 8, 8, 8))
+        row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
+        texts = Column(spacing=2)
+        texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
+        found = chat.get("found_count") or 0
+        texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
+                              size=13, color=MUTED))
+        row.add_widget(beside(texts, IconButton("delete", "Delete", lambda c=chat: self.delete(c),
+                                                kind="danger_soft", width=60, height=50)))
+        return row
+
+    def show_footer(self, problem: str = "") -> None:
+        """Under the list: "Loading…" while the next page is asked for, else Load more while there is one."""
+        self.footer.clear_widgets()
+        if problem:
+            self.footer.add_widget(Text(problem, size=13, color=DANGER))
+        if self.fetching:
+            self.footer.add_widget(Text("Loading…", size=13, color=MUTED, halign="center"))
+        elif self.next:
+            self.footer.add_widget(AppButton("Load more", self.load_more, kind="secondary", height=40))
+
+    def load_more(self) -> None:
+        if self.fetching or not self.next:
+            return
+        self.fetching, cursor = True, self.next
+        self.keep_top = (1 - self.scroll.scroll_y) * max(self.body.height - self.scroll.height, 0)
+        self.show_footer()
+
+        def got(page: dict) -> None:
+            self.fetching = False
+            self.append(page)
+            Clock.schedule_once(lambda _dt: setattr(self, "keep_top", None), .5)
+
+        def failed(error: Exception) -> None:
+            self.fetching, self.keep_top = False, None
+            self.show_footer(str(error))
+        run(lambda: _app().api.chats(limit=self.PAGE, before=cursor), while_current(self, got),
+            while_current(self, failed))
+
+    def scrolled(self, *_args) -> None:
+        """Near the end of the list: the next page, once (also while Kivy's scrolling slows down after the touch)."""
+        if self.next and not self.fetching and self.keep_top is None and near_end(
+                self.scroll.scroll_y, self.body.height, self.scroll.height, dp(self.MARGIN)):
+            self.load_more()
+
+    def hold_position(self, *_args) -> None:
+        """A page added below keeps what is on the screen where it is (Kivy keeps the relative position instead,
+        which would jump to the new end and ask for yet another page)."""
+        if self.keep_top is not None and self.body.height > self.scroll.height:
+            self.scroll.scroll_y = max(0., min(1., 1 - self.keep_top / (self.body.height - self.scroll.height)))
 
     creating = False  # a second tap while the first new chat is being made makes no second chat
 
@@ -231,11 +355,8 @@ class ChatsScreen(Page):
             message(str(error))
         run(_app().api.new_chat, made, failed)
 
-    def reset(self) -> None:
-        super().reset()
-        self.creating = False
-
     def delete(self, chat: dict) -> None:
+        """After the delete the list is loaded again from its first page (the server's order and cursors stay right)."""
         def chosen(value):
             run(lambda: _app().api.delete_chat(chat["id"], keep_found=value == "keep"), lambda _r: self.open())
         count = chat.get("found_count") or 0
@@ -245,11 +366,14 @@ class ChatsScreen(Page):
 
 
 # --- Found -----------------------------------------------------------------------------------------------------------
-class FoundScreen(Page):
-    title = "Found"
+class FoundScreen(PagedPage):
+    """Found, 20 items a page. An entry (one chat) shows its items on this page; total_items counts all of them."""
 
-    def open(self, **_kwargs):
-        self.load(_app().api.found, self.show)
+    title = "Found"
+    key = "entries"
+
+    def fetch(self, page: int) -> dict:
+        return _app().api.found(page)
 
     def show(self, entries: list[dict]) -> None:
         self.body.clear_widgets()
@@ -258,15 +382,15 @@ class FoundScreen(Page):
             self.body.add_widget(Text("Nothing yet. Start a chat to find a banknote or coin."))
         for entry in entries:  # as on My photos: the pictures, what it is, then the chat and Remove buttons
             card = Card(spacing=8)
-            items = entry.get("items") or []
+            items, several = entry.get("items") or [], entry_items(entry) > 1
             for item in items:
-                card.add_widget(self.item(entry, item, several=len(items) > 1))
+                card.add_widget(self.item(entry, item, several=several))
             about = f"{found_tag(entry).capitalize()}  ·  {entry.get('title') or 'Chat'}"
             about += " (chat deleted)" if entry.get("chat_deleted") else ""
             actions = []
             if not entry.get("chat_deleted"):
                 actions.append(IconButton("chats", "Chat", lambda e=entry: _app().go("chat", chat_id=e["chat_id"])))
-            actions.append(IconButton("unfound", "Remove all" if len(items) > 1 else "Remove",
+            actions.append(IconButton("unfound", "Remove all" if several else "Remove",
                                       lambda e=entry: self.remove(e, None), kind="danger_soft", width=72))
             card.add_widget(beside(Text(about, size=13, color=MUTED), *actions))
             self.body.add_widget(card)
@@ -319,24 +443,27 @@ class FoundScreen(Page):
         return box
 
     def remove(self, entry: dict, item: dict | None) -> None:
-        several = len(entry.get("items") or []) > 1
+        several = entry_items(entry) > 1
         if item is not None and not several:
             item = None  # the last item of an entry is the whole entry
 
         def chosen(_value):
             run(lambda: _app().api.remove_from_found(entry["chat_id"], (item or {}).get("numista_id") or "",
-                                                     (item or {}).get("item_id") or ""), lambda _r: self.open())
+                                                     (item or {}).get("item_id") or ""), lambda _r: self.again())
         question = "Remove this item from Found?" if item is not None or not several \
-            else "Remove all of these from Found?"
+            else f"Remove all {found_tag(entry)} of this chat from Found?"
         dialog(question, "", [("cancel", "Cancel"), ("remove", "Remove")], chosen, danger=("remove",))
 
 
 # --- My photos ---------------------------------------------------------------------------------------------------------
-class PhotosScreen(Page):
-    title = "My photos"
+class PhotosScreen(PagedPage):
+    """My photos, 20 a page, each as its small copy (thumb_url): the app never shows the saved photo full size."""
 
-    def open(self, **_kwargs):
-        self.load(_app().api.photos, self.show)
+    title = "My photos"
+    key = "photos"
+
+    def fetch(self, page: int) -> dict:
+        return _app().api.photos(page)
 
     def show(self, photos: list[dict]) -> None:
         self.body.clear_widgets()
@@ -347,7 +474,7 @@ class PhotosScreen(Page):
             self.body.add_widget(Text("No saved photos."))
         for photo in photos:
             card = Card(spacing=8)
-            card.add_widget(Picture([photo["url"]], height=200))
+            card.add_widget(Picture([photo.get("thumb_url") or photo["url"]], height=200))  # url: an older server
             texts = Column(spacing=2)
             texts.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
             texts.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
@@ -360,7 +487,7 @@ class PhotosScreen(Page):
     def remove(self, photo: dict) -> None:
         dialog("Remove this photo?", "It is deleted for good. Its chat keeps what was read from it.",
                [("cancel", "Cancel"), ("remove", "Remove photo")],
-               lambda _v: run(lambda: _app().api.remove_photo(photo["id"]), lambda _r: self.open()),
+               lambda _v: run(lambda: _app().api.remove_photo(photo["id"]), lambda _r: self.again()),
                danger=("remove",))
 
 

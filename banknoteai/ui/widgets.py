@@ -125,7 +125,8 @@ class Text(Label):
 
 class AppButton(Button):
     """kind: primary (green), confirm (green, bold), secondary (pale green), danger (red), danger_soft (pale red),
-    choice (pale gold). Rounded; a little darker while pressed. fill and color can be changed later (the menu)."""
+    choice (pale gold). Rounded; a little darker while pressed, faded while off. fill and color can be changed later
+    (the menu), or both with paint()."""
 
     fill = ListProperty(GREEN)
     COLOURS = {"primary": (GREEN, (1, 1, 1, 1)), "confirm": (GREEN_MID, (1, 1, 1, 1)),
@@ -140,17 +141,25 @@ class AppButton(Button):
                          color=colour, font_size=sp(15), bold=kind in ("primary", "confirm", "danger"),
                          height=dp(height), halign="center", valign="middle", **kwargs)
         self.fill = background
+        self.disabled_color = (*colour[:3], .6)
         with self.canvas.before:
             self._colour = Color(*background)
             self._shape = RoundedRectangle(radius=[dp(radius)])
-        self.bind(pos=self._draw, size=self._draw, fill=self._draw, state=self._draw)
+        self.bind(pos=self._draw, size=self._draw, fill=self._draw, state=self._draw, disabled=self._draw)
         self.bind(size=lambda *_: setattr(self, "text_size", (self.width - dp(12), None)))
         if on_press is not None:
             self.bind(on_release=lambda *_: on_press())
 
+    def paint(self, kind: str) -> None:
+        """The colours of another kind (Send turns into the green "Send photo" in the upload step)."""
+        self.fill, self.color = self.COLOURS[kind]
+        self.disabled_color = (*self.color[:3], .6)
+        self.bold = kind in ("primary", "confirm", "danger")
+
     def _draw(self, *_):
         shade = .85 if self.state == "down" else 1
-        self._colour.rgba = (self.fill[0] * shade, self.fill[1] * shade, self.fill[2] * shade, self.fill[3])
+        alpha = .45 if self.disabled else 1
+        self._colour.rgba = (self.fill[0] * shade, self.fill[1] * shade, self.fill[2] * shade, self.fill[3] * alpha)
         self._shape.pos, self._shape.size = self.pos, self.size
 
 

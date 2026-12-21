@@ -42,6 +42,7 @@ class FakeApi:
         self.calls = []
         self.view = dict(VIEW)
         self.zone = "Europe/Berlin"  # the server's timezone setting
+        self.replies = {}  # name: a function of the call's arguments, for answers that depend on them (pages)
 
     @staticmethod
     def login_url(challenge):
@@ -52,24 +53,28 @@ class FakeApi:
             self.calls.append((name, args, kwargs))
             if name == "set_timezone":
                 self.zone = args[0]
+            if name in self.replies:
+                return self.replies[name](*args, **kwargs)
             return self.answers(name)
         return call
 
     def answers(self, name):
         return {
-            "chats": [{"id": "c1", "title": "Demo dollars", "updated_at": "2026-12-19T21:00:00+00:00",
-                       "found_count": 2}],
+            "chats": {"chats": [{"id": "c1", "title": "Demo dollars", "updated_at": "2026-12-19T21:00:00+00:00",
+                                 "found_count": 2}], "next": None},
             "new_chat": "c2",
             "chat": self.view,
-            "found": [{"chat_id": "c1", "kind": "banknote", "title": "Demo dollars", "chat_deleted": False,
+            "found": {"page": 1, "pages": 1, "per_page": 20, "total": 2, "entries": [
+                      {"chat_id": "c1", "kind": "banknote", "title": "Demo dollars", "chat_deleted": False,
                        "items": [{"numista_id": "N#100", "item_id": "i1", "url": "https://en.numista.com/100",
                                   "title": "10 Dollars", "years": "1990", "pictures": [
                                       {"image": "https://img.example/c.jpg", "page": "https://commons.example/c",
                                        "author": "Ann", "licence": "CC BY", "source_name": "Wikimedia Commons"}],
                                   "open_sources": [{"source": "Europeana", "url": "https://eu.example/1"}]},
-                                 {"numista_id": "", "item_id": "i2", "title": None}]}],
-            "photos": [{"id": "p1", "chat_id": "c1", "chat_title": "Demo dollars", "url": "/api/chat/c1/photos/p1",
-                        "created_at": "2026-12-19T21:00:00+00:00"}],
+                                 {"numista_id": "", "item_id": "i2", "title": None}], "total_items": 2}]},
+            "photos": {"page": 1, "pages": 1, "per_page": 20, "total": 1, "photos": [
+                {"id": "p1", "chat_id": "c1", "chat_title": "Demo dollars", "url": "/api/chat/c1/photos/p1",
+                 "thumb_url": "/api/chat/c1/photos/p1/thumb", "created_at": "2026-12-19T21:00:00+00:00"}]},
             "settings": {"models": {"choices": [{"id": "m1", "label": "Model one"}, {"id": "m2", "label": "Two"}],
                                     "chosen": "m1", "default": "m1"}, "store_photos": True, "photos": True,
                          "has_photos": True, "timezone": self.zone},
@@ -201,17 +206,17 @@ def test_the_photo_step_sends_prepared_photos(app):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
     app.go("chat", chat_id="c1")
-    assert screen.composer.disabled and buttons(screen, "Choose photos") and buttons(screen, "Search")[0].disabled
+    assert screen.input.disabled and buttons(screen, "Choose photos") and screen.send_button.disabled
     photo = io.BytesIO()
     Image.new("RGB", (4000, 3000)).save(photo, "JPEG")
     screen.received_photos([photo.getvalue()], None)
     from kivy.clock import Clock
     Clock.tick()
-    assert len(screen.photos) == 1 and not buttons(screen, "Search")[0].disabled
+    assert len(screen.photos) == 1 and not screen.send_button.disabled
     screen.received_photos([b"not a photo"], None)
     Clock.tick()
     assert "Please choose JPEG, PNG or WebP photos." in texts(screen)
-    press(screen, "Search")
+    press(screen, "Send photo")
     name, (chat_id, sent), _ = [c for c in app.api.calls if c[0] == "submit_photos"][0]
     assert chat_id == "c1" and len(sent) == 1 and Image.open(io.BytesIO(sent[0])).size == (2048, 1536)
     assert screen.photos == []
@@ -694,7 +699,8 @@ def test_what_the_assistant_wrote_and_found_is_shown_and_more_details_stay_close
 
 def test_results_held_behind_a_question_can_be_shown_now(app):
     reply = {"messages": [{"role": "assistant", "text": "What is on the back?"}], "phase": "describe",
-             "kind": "banknote", "found_count": 0, "mine": [], "more_search": False, "held": True}
+             "kind": "banknote", "found_count": 0, "mine": [], "more_search": False, "held": True,
+             "held_label": "Skip this question and show results"}
     answers = app.api.answers
     app.api.answers = lambda name: reply if name == "send" else answers(name)
     app.api.view = dict(VIEW, phase="describe", messages=[])
@@ -702,8 +708,47 @@ def test_results_held_behind_a_question_can_be_shown_now(app):
     screen = app.screens.get_screen("chat")
     screen.input.text = "a 5 dollar note"
     screen.send()
-    press(screen, "Show the results now")
+    press(screen, "Skip this question and show results")
     assert app.api.calls[-1] == ("show_held", ("c1",), {})
+    assert "Skip this question and show results" in texts(screen.messages)  # what the customer chose, in the chat
+
+
+def test_a_question_for_another_photo_can_be_skipped_with_its_own_words(app):
+    app.api.view = dict(VIEW, phase="await_photos", held=True, held_label="Continue without another photo",
+                        messages=[{"role": "assistant", "text": "Could you share a photo of the back?"}])
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    assert not buttons(screen, "Skip this question and show results")
+    press(screen, "Continue without another photo")
+    assert app.api.calls[-1] == ("show_held", ("c1",), {})
+
+
+def test_where_to_buy_answers_with_a_new_message_and_the_card_stays_as_it_was(app):
+    offers = {"number": 2, "replaced": False, "provider": "tavily", "country": "Germany", "outcome": "success",
+              "offers": [{"title": "Ukraine 10 Hryven 2005 P-119b", "url": "https://shop.example.de/119b",
+                          "site": "shop.example.de", "price": "4,50 €", "market": "local"},
+                         {"title": "10 Hryven 2005 UNC", "url": "https://dealer.example.com/10",
+                          "site": "dealer.example.com", "price": None, "market": "unknown"}]}
+    reply = {"messages": [{"role": "assistant", "offers": offers,
+                           "text": "**Where to buy number 2: 10 Hryven, Ukraine** (2004-2016 · Numista N#202679)"}],
+             "phase": "results", "kind": "banknote", "found_count": 0, "mine": [], "more_search": False,
+             "goals": {"history": {}, "offers": {"2": {**offers, "in_chat": True}}}}
+    answers = app.api.answers
+    app.api.answers = lambda name: reply if name == "where_to_buy" else answers(name)
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    before = len(screen.messages.children)
+    screen.post(lambda chat_id: app.api.where_to_buy(chat_id, 2, 3), "Where can I buy number 2?")
+    message = screen.messages.children[0]  # the newest message, at the end of the chat
+    assert len(screen.messages.children) > before and "Where to buy number 2" in texts(message)
+    assert "shop.example.de" in texts(message) and "location not confirmed" in texts(message)
+    assert all(card.offers is None for picker in screen.pickers for card in picker.cards)  # not inside a card
+
+
+def test_a_newer_search_marks_the_older_offers_message(app):
+    from banknoteai.ui.chat_screen import offers_column
+
+    assert "replaced these offers" in texts(offers_column({"number": 1, "replaced": True}, in_message=True))
 
 
 def test_the_profile_country_is_a_setting(app):
@@ -718,3 +763,234 @@ def test_the_profile_country_is_a_setting(app):
     modal = EventLoop.window.children[0]
     press(modal, "Austria")
     assert ("set_country", ("AT",), {}) in app.api.calls
+
+
+# --- The chat list in pages of 10, Found and My photos in pages of 20 -------------------------------------------------
+def chat_rows(numbers):
+    return [{"id": f"c{n}", "title": f"Chat {n}", "updated_at": "2026-12-19T21:00:00+00:00", "found_count": 0}
+            for n in numbers]
+
+
+def chat_pages(limit=None, before=None):
+    """Two pages; chat 9 became active meanwhile and comes again at the start of the second one."""
+    assert limit == 10
+    if before is None:
+        return {"chats": chat_rows(range(10)), "next": "after-9"}
+    assert before == "after-9"
+    return {"chats": chat_rows(range(9, 14)), "next": None}
+
+
+def chat_cards(screen):
+    from banknoteai.ui.pages import Tappable
+
+    return [w for w in screen.walk() if isinstance(w, Tappable)]
+
+
+def test_the_chat_list_shows_ten_then_adds_the_next_ones_without_doubles(app):
+    app.api.replies["chats"] = chat_pages
+    app.go("chats")
+    screen = app.screens.get_screen("chats")
+    assert app.api.calls[-1] == ("chats", (), {"limit": 10})
+    assert len(chat_cards(screen)) == 10 and buttons(screen, "Load more")
+    press(screen, "Load more")
+    assert app.api.calls[-1] == ("chats", (), {"limit": 10, "before": "after-9"})
+    assert "Chat 13" in texts(screen)
+    assert len(chat_cards(screen)) == 14 and texts(screen).count("Chat 9") == 1  # dedupe by id
+    assert not buttons(screen, "Load more") and screen.next is None  # the end: nothing more is asked for
+    calls = len(app.api.calls)
+    screen.load_more()
+    screen.scrolled()
+    assert len(app.api.calls) == calls
+
+
+def test_scrolling_near_the_end_asks_for_the_next_page_once(app, later, monkeypatch):
+    from banknoteai.ui import pages
+
+    app.api.replies["chats"] = chat_pages
+    app.go("chats")
+    later("chats")
+    screen = app.screens.get_screen("chats")
+    monkeypatch.setattr(pages, "near_end", lambda *_args: True)
+    screen.scrolled()
+    screen.scrolled()  # still scrolling while the page is on its way
+    screen.load_more()
+    asked = [c for c in app.api.calls if c[0] == "chats" and c[2].get("before")]
+    assert len(asked) == 1 and "Loading…" in texts(screen.footer) and not buttons(screen, "Load more")
+    later("chats")
+    assert "Loading…" not in texts(screen.footer) and len(chat_cards(screen)) == 14
+
+
+def test_a_failed_next_page_can_be_asked_for_again(app):
+    def pages_then_offline(limit=None, before=None):
+        if before:
+            raise ApiError("No connection to the server. Check the internet connection and try again.")
+        return chat_pages(limit)
+    app.api.replies["chats"] = pages_then_offline
+    app.go("chats")
+    screen = app.screens.get_screen("chats")
+    press(screen, "Load more")
+    assert "No connection" in texts(screen.footer) and buttons(screen, "Load more") and len(chat_cards(screen)) == 10
+    app.api.replies["chats"] = chat_pages
+    press(screen, "Load more")
+    assert len(chat_cards(screen)) == 14
+
+
+def test_a_deleted_chat_reloads_the_list_from_its_first_page(app):
+    from kivy.core.window import Window
+    from kivy.uix.modalview import ModalView
+
+    app.api.replies["chats"] = chat_pages
+    app.go("chats")
+    screen = app.screens.get_screen("chats")
+    press(screen, "Load more")
+    press(chat_cards(screen)[3], "Delete")
+    press(next(w for w in Window.children if isinstance(w, ModalView)), "Delete chat")
+    assert app.api.calls[-2][0] == "delete_chat" and app.api.calls[-2][2] == {"keep_found": False}
+    assert app.api.calls[-1] == ("chats", (), {"limit": 10}) and len(chat_cards(screen)) == 10
+
+
+def found_entry(chat, items, total=None):
+    return {"chat_id": chat, "kind": "banknote", "title": f"Chat {chat}", "chat_deleted": False,
+            "total_items": total or len(items),
+            "items": [{"numista_id": f"N#{i}", "item_id": f"i{i}", "title": f"Note {i}", "pictures": []}
+                      for i in items]}
+
+
+def test_found_with_nothing_or_one_page_has_no_page_buttons(app):
+    app.api.replies["found"] = lambda page=None: {"entries": [], "page": 1, "pages": 1, "per_page": 20, "total": 0}
+    app.go("found")
+    screen = app.screens.get_screen("found")
+    assert "Nothing yet" in texts(screen) and not buttons(screen, "Next") and not buttons(screen, "Previous")
+    assert app.api.calls[-1] == ("found", (1,), {})
+    app.api.replies["found"] = lambda page=None: {"entries": [found_entry("c1", [1])], "page": 1, "pages": 1,
+                                                  "per_page": 20, "total": 1}
+    app.go("found")
+    assert "Note 1" in texts(screen) and not buttons(screen, "Next") and "Page 1 of 1" not in texts(screen)
+    assert buttons(screen, "Remove") and not buttons(screen, "Remove all")
+
+
+def test_found_pages_go_back_and_forth_and_ask_only_for_the_page_shown(app):
+    total = {"pages": 3}
+
+    def found(page=None):
+        page = min(page, total["pages"])  # the server shows the last page for one past the end
+        entries = [found_entry("c1", [1, 2], total=5)] if page < 3 else [found_entry("c9", [41])]
+        return {"entries": entries, "page": page, "pages": total["pages"], "per_page": 20, "total": 41}
+    app.api.replies["found"] = found
+    app.go("found")
+    screen = app.screens.get_screen("found")
+    assert "Page 1 of 3" in texts(screen) and buttons(screen, "Previous")[0].disabled
+    assert "5 banknotes" in texts(screen) and buttons(screen, "Remove all")  # all of the chat's items, on any page
+    press(screen, "Next")
+    press(screen, "Next")
+    assert "Page 3 of 3" in texts(screen) and buttons(screen, "Next")[0].disabled
+    assert not buttons(screen, "Previous")[0].disabled
+    total["pages"] = 2  # the only item of the last page is removed
+    press(screen, "Remove")
+    from kivy.core.window import Window
+    from kivy.uix.modalview import ModalView
+    press(next(w for w in Window.children if isinstance(w, ModalView)), "Remove")
+    assert app.api.calls[-2] == ("remove_from_found", ("c9", "", ""), {})
+    assert app.api.calls[-1] == ("found", (3,), {})  # the same page again: the server answers with page 2
+    assert screen.page == 2 and "Page 2 of 2" in texts(screen) and buttons(screen, "Next")[0].disabled
+    assert [c[1] for c in app.api.calls if c[0] == "found"] == [(1,), (2,), (3,), (3,)]
+    press(screen, "Previous")
+    assert app.api.calls[-1] == ("found", (1,), {})
+
+
+def test_my_photos_come_in_pages_with_their_small_copies(app):
+    from banknoteai.ui.widgets import Picture
+
+    def photos(page=None):
+        page = min(page, 2)
+        rows = [{"id": f"p{page}", "chat_id": "c1", "chat_title": "Demo", "url": f"/api/photo/{page}",
+                 "thumb_url": f"/api/photo/{page}/thumb", "created_at": "2026-12-19T21:00:00+00:00"}]
+        return {"photos": rows, "page": page, "pages": 2, "per_page": 20, "total": 21}
+    app.api.replies["photos"] = photos
+    app.go("photos")
+    screen = app.screens.get_screen("photos")
+    assert [p.sources for p in screen.walk() if isinstance(p, Picture)] == [["/api/photo/1/thumb"]]
+    assert "Page 1 of 2" in texts(screen)
+    press(screen, "Next")
+    assert [c for c in app.api.calls if c[0] == "photos"][-1] == ("photos", (2,), {})
+    press(screen, "Remove")
+    from kivy.core.window import Window
+    from kivy.uix.modalview import ModalView
+    press(next(w for w in Window.children if isinstance(w, ModalView)), "Remove photo")
+    asked = [c for c in app.api.calls if c[0] in ("photos", "remove_photo")]
+    assert asked[-2:] == [("remove_photo", ("p2",), {}), ("photos", (2,), {})]
+    assert not [c for c in app.api.calls if c[0] == "image" and "/thumb" not in c[1][0]]  # never the full photo
+
+
+# --- Send is the one button that sends the photos ---------------------------------------------------------------------
+def a_photo():
+    import io
+
+    from PIL import Image
+
+    data = io.BytesIO()
+    Image.new("RGB", (40, 30)).save(data, "JPEG")
+    return data.getvalue()
+
+
+def test_send_turns_into_send_photo_in_the_upload_step(app):
+    from kivy.clock import Clock
+
+    from banknoteai.ui.widgets import AppButton
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="await_photos", messages=[])
+    app.go("chat", chat_id="c1")
+    send = screen.send_button
+    assert send.disabled and send.text == "Send photo" and screen.input.disabled
+    assert not buttons(screen, "Search") and buttons(screen, "Describe instead")
+    assert "Ctrl" not in screen.input.hint_text
+    screen.received_photos([a_photo()], None)
+    Clock.tick()
+    assert not send.disabled and send.text == "Send photo"
+    assert list(send.fill) == list(AppButton.COLOURS["confirm"][0])  # the green of the confirm buttons
+    screen.received_photos([a_photo()], None)
+    Clock.tick()
+    assert send.text == "Send 2 photos" and not send.disabled
+    screen.remove_photo(0)
+    assert send.text == "Send photo" and not send.disabled
+    screen.remove_photo(0)
+    assert send.disabled and send.text == "Send photo"
+    screen.received_photos([a_photo()], None)
+    Clock.tick()
+    while_sent = []
+    answer = app.api.answers("submit_photos")
+
+    def submit_photos(chat_id, photos):
+        while_sent.append((send.disabled, send.text))
+        send.dispatch("on_release")  # a second tap while the photos are on their way
+        return answer
+    app.api.replies["submit_photos"] = submit_photos
+    send.dispatch("on_release")
+    assert while_sent == [(True, "Sending…")]  # one request only
+    assert send.text == "Send" and not send.disabled and not screen.input.disabled  # the text box again
+    assert list(send.fill) == list(AppButton.COLOURS["primary"][0])
+
+
+def test_a_later_question_for_another_photo_uses_send_photo_too(app):
+    from kivy.clock import Clock
+
+    reply = {"messages": [{"role": "assistant", "text": "Could you share a photo of the back?"}],
+             "phase": "await_photos", "kind": "banknote", "found_count": 0, "mine": [], "more_search": False,
+             "held": True, "held_label": "Continue without another photo"}
+    answers = app.api.answers
+    app.api.answers = lambda name: reply if name == "send" else answers(name)
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    assert screen.send_button.text == "Send" and not screen.input.disabled  # a typed answer works here
+    screen.input.text = "a red note"
+    screen.send_button.dispatch("on_release")
+    assert ("send", ("c1", "a red note"), {}) in app.api.calls
+    assert screen.send_button.text == "Send photo" and screen.send_button.disabled
+    assert buttons(screen, "Continue without another photo") and buttons(screen, "Describe instead")
+    screen.received_photos([a_photo()], None)
+    Clock.tick()
+    screen.send_button.dispatch("on_release")
+    name, (chat_id, sent), _ = app.api.calls[-1]
+    assert name == "submit_photos" and chat_id == "c1" and len(sent) == 1

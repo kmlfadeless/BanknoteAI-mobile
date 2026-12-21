@@ -80,7 +80,7 @@ class BanknoteApp(App):
             if zone and zone != self.storage.timezone:
                 self.storage.timezone = zone
                 if self.screens.current in ("chats", "photos"):  # the pages that show times
-                    self.screens.current_screen.open()
+                    self.screens.current_screen.again()  # My photos stays on its page
         widgets.run(self.api.settings, loaded, lambda _error: None)
 
     def asset(self, name: str) -> str:

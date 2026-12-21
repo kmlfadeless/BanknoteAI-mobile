@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 AFTER_RESULTS = ("results", "selected")
 KINDS = (("banknote", "Banknote"), ("coin", "Coin"))
-PERIODS = (("modern", "Modern (still issued)"), ("historical", "Historical"), ("unknown", "Unknown"))
+PERIODS = (("modern", "Modern (last 25 years)"), ("historical", "Historical"), ("unknown", "Unknown"))
 # The choices ticked above Banknote / Coin (both off): More details opened, where to buy shown, without a tap.
 WANTS = (("history", "Tell me about its history"), ("buy", "I want to buy one: show where"))
 
@@ -18,13 +18,14 @@ class Controls:
     method: bool  # By photo / By description
     period: bool  # Modern / Historical / Unknown
     photo_panel: bool  # the upload step: take or choose one or two photos
-    composer: bool  # the text box is shown
-    composer_enabled: bool
+    composer: bool  # the text box and Send are shown
+    composer_enabled: bool  # the text box takes text (off in the upload step: Send sends the photos then)
 
 
 def controls(phase: str | None, photo_offered: bool) -> Controls:
     """Kind: only its buttons. Period: its buttons and the text box (for typing the years). Before the first
-    description: By photo / By description, and the text box. The upload step: the photo panel, the text box off."""
+    description: By photo / By description, and the text box. The upload step: the photo panel, the text box off and
+    Send as "Send photo" (send_label)."""
     method = phase == "choose_method" or (phase == "describe" and photo_offered)
     awaiting = phase == "await_photos"
     return Controls(kind=phase == "choose_kind", method=method, period=phase in ("choose_period", "choose_era"),
@@ -79,9 +80,27 @@ def mine_text(picker: dict, number: int, kind: str | None) -> tuple[str, bool]:
     return text, saving
 
 
+def send_label(photos: int) -> str:
+    """Send in the upload step: what it sends ("Send photo" also while none is chosen yet, and then off)."""
+    return f"Send {photos} photos" if photos > 1 else "Send photo"
+
+
+def entry_items(entry: dict) -> int:
+    """All of a Found entry's items (also those on other pages): "total_items", or the items shown (older server)."""
+    return entry.get("total_items") or len(entry.get("items") or [])
+
+
 def found_tag(entry: dict) -> str:
-    count, kind = len(entry.get("items") or []), entry.get("kind") or "item"
+    count, kind = entry_items(entry), entry.get("kind") or "item"
     return f"{count} {kind}s" if count > 1 else kind
+
+
+def near_end(scroll_y: float, content: float, viewport: float, margin: float) -> bool:
+    """Whether a list scrolled this far is within margin (pixels) of its end: the next page is then loaded. A list
+    shorter than its window cannot be scrolled (its Load more button does it)."""
+    if content <= viewport:
+        return False
+    return scroll_y * (content - viewport) <= margin
 
 
 def delete_choices(found_count: int) -> list[tuple[str, str]]:
