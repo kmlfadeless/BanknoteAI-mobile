@@ -127,8 +127,9 @@ class Api:
     def send(self, chat_id: str, text: str) -> dict:
         return self._turn(chat_id, "messages", {"text": text})
 
-    def choose_kind(self, chat_id: str, kind: str) -> dict:
-        return self._turn(chat_id, "kind", {"kind": kind})
+    def choose_kind(self, chat_id: str, kind: str, wants: dict | None = None) -> dict:
+        """Banknote or coin, with the choices ticked above the buttons ({"history": bool, "buy": bool})."""
+        return self._turn(chat_id, "kind", {"kind": kind} | ({"wants": wants} if wants is not None else {}))
 
     def choose_method(self, chat_id: str, method: str) -> dict:
         return self._turn(chat_id, "method", {"method": method})
@@ -142,6 +143,10 @@ class Api:
     def not_mine(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "not-mine", {"number": number, "revision": revision})
 
+    def show_held(self, chat_id: str) -> dict:
+        """"Show the results now": the results kept while the assistant's question is open (no new search)."""
+        return self._turn(chat_id, "show-held", {})
+
     def verify(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "verify", {"number": number, "revision": revision})
 
@@ -154,6 +159,11 @@ class Api:
 
     def details(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
+                          timeout=60)
+
+    def offers(self, chat_id: str, number: int, revision) -> dict:
+        """Where to buy a listed item: shop pages in the customer's country (only after "I want to buy one")."""
+        return self._send("POST", f"/api/chat/{chat_id}/offers", json={"number": number, "revision": revision},
                           timeout=60)
 
     def figures(self, chat_id: str, number: int, revision) -> dict:
@@ -182,6 +192,9 @@ class Api:
 
     def set_timezone(self, zone: str) -> str:
         return self._send("POST", "/api/settings/timezone", json={"timezone": zone})["timezone"]
+
+    def set_offers_country(self, code: str) -> str:
+        return self._send("POST", "/api/settings/offers-country", json={"offers_country": code})["offers_country"]
 
     def clear_account(self) -> None:
         self._send("POST", "/api/account/clear", json={"confirm": "clear"})

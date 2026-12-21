@@ -10,6 +10,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.checkbox import CheckBox
 from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.modalview import ModalView
@@ -20,7 +21,7 @@ from kivy.uix.textinput import TextInput
 from banknoteai import android_bridge
 from banknoteai.api import REFUSALS
 from banknoteai.chatlogic import (KINDS, PERIODS, active_picker, controls, delete_choices, facts, last_list_index,
-                                  mine_text, usage_line)
+                                  mine_text, usage_line, WANTS)
 from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import escape, link, to_markup
 from banknoteai.photos import PhotoProblem, prepare
@@ -193,6 +194,8 @@ class ItemCard(Card):
         if numista is not None:
             self.add_widget(numista)
         self.actions = []
+        self.buy = None
+        self.offers = None  # the shop offers, once asked
         self.render()
         if active:
             details = Details(screen, self.number, picker.get("revision"))
@@ -208,6 +211,10 @@ class ItemCard(Card):
                                    height=40)
                 self.add_widget(button)
                 self.actions.append(button)
+            if screen.wants.get("buy") and item.get("buyable"):  # the customer wants to buy one
+                self.buy = AppButton("Where to buy", self.where_to_buy, kind="secondary", height=40)
+                self.add_widget(self.buy)
+                self.actions.append(self.buy)
             if item.get("checkable"):
                 button = AppButton("Check in catalog", lambda: screen.post(
                     lambda chat_id: _api().verify(chat_id, self.number, picker.get("revision")),
@@ -246,6 +253,45 @@ class ItemCard(Card):
         self.screen.post(lambda chat_id: _api().not_mine(chat_id, self.number, self.picker.get("revision")),
                          f"This is not my {self.screen.kind or 'item'}",
                          done=lambda: self.screen.mark_not_mine([self.number]), list_action=True)
+
+    def where_to_buy(self):
+        """Shop pages in the customer's country (a web search for our own name of the item; nothing saved)."""
+        if self.buy is not None:
+            self.remove_widget(self.buy)
+            self.actions.remove(self.buy)
+            self.buy = None
+        if self.offers is not None:
+            return
+        self.offers = Column(spacing=4)
+        self.offers.add_widget(Text("Looking for shops…", color=MUTED))
+        self.add_widget(self.offers)
+        chat_id, number, revision = self.screen.chat_id, self.number, self.picker.get("revision")
+        self.screen.call(lambda: _api().offers(chat_id, number, revision), self.show_offers,
+                         lambda error: self.offers_failed(error))
+
+    def show_offers(self, data: dict):
+        self.offers.clear_widgets()
+        country = data.get("country") or ""
+        self.offers.add_widget(Text(f"Where to buy, in {country}", bold=True))
+        found = data.get("offers") or []
+        if not found:
+            self.offers.add_widget(Text(f"I found no shop pages for it in {country}." if data.get("source")
+                                        else "The shop search is not available right now. Please try again later.",
+                                        color=MUTED))
+            return
+        for offer in found:
+            links: list[str] = []
+            line = link(offer.get("title") or offer.get("site") or "", offer["url"], links)
+            line += f"\n[size=13sp]{escape(offer.get('site') or '')}" + (
+                f"  [b]{escape(offer['price'])}[/b]" if offer.get("price") else "") + "[/size]"
+            self.offers.add_widget(Text(markup_text=line, links=links))
+        self.offers.add_widget(Text("Found by a web search for this item's name. Prices are as the pages showed them: "
+                                    "check the item, its condition and the price on the shop's site. These shops are "
+                                    "not checked by us.", size=12, color=MUTED))
+
+    def offers_failed(self, error: Exception):
+        self.offers.clear_widgets()
+        self.offers.add_widget(Text(f"Could not look for shops: {error}", color=MUTED))
 
     def lock(self):
         for widget in self.actions:
@@ -388,6 +434,8 @@ class ChatScreen(Screen):
         self.photo_offered = self.photos_available = self.store_photos = False
         self.found_count = 0
         self.waiting = False
+        self.wants: dict = {}  # ticked at the start of this chat: {"history": bool, "buy": bool} (from the server)
+        self.want_boxes: dict = {}  # the tickboxes above Banknote / Coin, while they are shown
         self.pickers: list[PickerView] = []
         self.photos: list[bytes] = []
         self.photo_problem = ""
@@ -484,6 +532,7 @@ class ChatScreen(Screen):
         self.title.text = escape(view.get("title") or "New chat")
         self.kind, self.found_count = view.get("kind"), view.get("found_count") or 0
         self.photos_available, self.store_photos = bool(view.get("photos")), bool(view.get("store_photos"))
+        self.wants = view.get("wants") or {}
         self.photo_offered = bool(view.get("photo_offered"))
         messages = view.get("messages") or []
         last = last_list_index(messages)
@@ -492,6 +541,8 @@ class ChatScreen(Screen):
         if self.pickers:
             self.pickers[-1].mark_mine(view.get("mine") or [])
             self.pickers[-1].mark_not_mine(view.get("not_mine") or [])
+        if view.get("held") and self.messages.children:
+            self.show_held_button(self.messages.children[0])
         self.show_phase(view.get("phase"))
         if notice:
             self.messages.add_widget(self.bubble("assistant", notice, error=True))
@@ -562,11 +613,24 @@ class ChatScreen(Screen):
             self.lock_pickers()
         self.buttons.clear_widgets()
         if shown.kind:
+            self.buttons.add_widget(Text("Also, if you like (optional):", size=13, color=MUTED))
+            for want, label in WANTS:
+                row = Row(height=40)
+                box = CheckBox(active=bool(self.want_boxes.get(want) and self.want_boxes[want].active),
+                               size_hint_x=None, width=dp(40), color=GREEN)
+                row.add_widget(box)
+                text = Text(label)
+                text.size_hint_y, text.valign = 1, "middle"
+                row.add_widget(text)
+                self.want_boxes[want] = box
+                self.buttons.add_widget(row)
             row = Row(height=64)
             for kind, label in KINDS:
-                row.add_widget(AppButton(label, lambda k=kind, t=label: self.post(
-                    lambda chat_id: _api().choose_kind(chat_id, k), t), kind="choice", height=64))
+                row.add_widget(AppButton(label, lambda k=kind, t=label: self.choose_kind(k, t), kind="choice",
+                                         height=64))
             self.buttons.add_widget(row)
+        else:
+            self.want_boxes = {}
         if shown.method:
             row = Row(height=64)
             if self.photos_available:
@@ -588,6 +652,32 @@ class ChatScreen(Screen):
         self.composer.disabled = not (shown.composer and shown.composer_enabled)
         self.composer.height = dp(64) if shown.composer else 0
         self.input.hint_text = "Waiting for your photos" if shown.photo_panel else "Describe the banknote or coin…"
+
+    def chosen_wants(self) -> dict:
+        return {want: bool(box.active) for want, box in self.want_boxes.items()}
+
+    def choose_kind(self, kind: str, label: str) -> None:
+        wants = self.chosen_wants()  # as ticked now (the boxes go when the step's buttons are cleared)
+        self.post(lambda chat_id: _api().choose_kind(chat_id, kind, wants), label)
+
+    def show_held_button(self, after) -> None:
+        """The assistant asked before showing unclear results: they can be shown at once (no new catalog request)."""
+        button = AppButton("Show the results now", lambda: (after.remove_widget(button), self.post(
+            lambda chat_id: _api().show_held(chat_id), "Show the results now")), kind="secondary", height=40)
+        after.add_widget(button)
+
+    def open_chosen(self, picker: PickerView) -> None:
+        """A new list in a chat started with "Tell me about its history" or "I want to buy one": the first result's
+        More details opens, and where to buy it is shown, without a tap."""
+        if not picker.cards:
+            return
+        first = picker.cards[0]
+        if self.wants.get("history"):
+            details = next((w for w in first.actions if isinstance(w, Details)), None)
+            if details is not None and not details.open:
+                details.flip()
+        if self.wants.get("buy") and first.buy is not None:
+            first.where_to_buy()
 
     def by_description(self):
         if self.phase == "describe":  # before the first description: just the text box
@@ -754,8 +844,11 @@ class ChatScreen(Screen):
             if any(m.get("picker") for m in messages):
                 self.lock_pickers()
             self.kind = data.get("kind") or self.kind
+            self.wants = data.get("wants") or self.wants
             added = [self.add_message(m, active_picker(m, data.get("phase"))) for m in messages]
             last = added[-1] if added else None
+            if data.get("held") and last is not None:
+                self.show_held_button(last)
             if data.get("more_search") and not any(m.get("picker") for m in messages) and last is not None:
                 more = AppButton("One more search", lambda: (last.remove_widget(more), self.post(
                     lambda chat_id: _api().more_search(chat_id), "One more search, please")), kind="secondary",
@@ -771,6 +864,9 @@ class ChatScreen(Screen):
             self.found_count = data.get("found_count", self.found_count)
             if data.get("chat_title"):
                 self.title.text = escape(data["chat_title"])
+            for widget in added:
+                if isinstance(widget, PickerView):
+                    self.open_chosen(widget)
             self.show_phase(data.get("phase"))
             if added:
                 Clock.schedule_once(lambda _dt: self.scroll.scroll_to(added[0], padding=dp(8), animate=False), 0.15)

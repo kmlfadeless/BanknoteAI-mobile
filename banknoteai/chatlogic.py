@@ -8,6 +8,8 @@ from dataclasses import dataclass
 AFTER_RESULTS = ("results", "selected")
 KINDS = (("banknote", "Banknote"), ("coin", "Coin"))
 PERIODS = (("modern", "Modern (still issued)"), ("historical", "Historical"), ("unknown", "Unknown"))
+# The choices ticked above Banknote / Coin (both off): More details opened, where to buy shown, without a tap.
+WANTS = (("history", "Tell me about its history"), ("buy", "I want to buy one: show where"))
 
 
 @dataclass(frozen=True)

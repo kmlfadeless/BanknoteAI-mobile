@@ -409,6 +409,17 @@ class SettingsScreen(Page):
         card.add_widget(AppButton(f"{icon('timezone', 20)}  {zone.replace('_', ' ')}", self.choose_timezone,
                                   kind="secondary", markup=True))
         self.body.add_widget(card)
+        countries = settings.get("offers_countries") or []
+        if countries:
+            code = settings.get("offers_country") or "DE"
+            name = next((c["name"] for c in countries if c["code"] == code), code)
+            card = Card()
+            card.add_widget(Text("Country for shop offers", size=18, bold=True))
+            card.add_widget(Text("When you tick \"I want to buy one\" at the start of a chat, I look for shops in "
+                                 "this country (only the item's name and the country are searched; nothing about "
+                                 "you).", size=13, color=MUTED))
+            card.add_widget(AppButton(name, lambda: self.choose_country(countries, code), kind="secondary"))
+            self.body.add_widget(card)
         card = Card()
         card.add_widget(Text("Your account", size=18, bold=True))
         card.add_widget(Text("Clear all data in the account deletes all your chats, your Found list, your saved "
@@ -442,6 +453,28 @@ class SettingsScreen(Page):
 
     def store_photos(self, on: bool) -> None:
         run(lambda: _app().api.store_photos(on), None, lambda e: (message(str(e)), self.open()))
+
+    def choose_country(self, countries: list[dict], current: str) -> None:
+        """The country whose shops "Where to buy" searches: a tap saves one (on the server, for the website too)."""
+        view = ModalView(size_hint=(.92, .8), auto_dismiss=True, background_color=(0, 0, 0, .45))
+        card = Card(padding=14, spacing=8)
+        card.size_hint_y = 1
+        card.unbind(minimum_height=card.setter("height"))
+        card.add_widget(Text("Country for shop offers", size=18, bold=True))
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        results = Column(spacing=4)
+        scroll.add_widget(results)
+        card.add_widget(scroll)
+        view.add_widget(card)
+
+        def chosen(code: str) -> None:
+            view.dismiss()
+            run(lambda: _app().api.set_offers_country(code), lambda _v: self.open(), lambda e: message(str(e)))
+
+        for country in countries:
+            results.add_widget(AppButton(country["name"], lambda c=country["code"]: chosen(c),
+                                         kind="confirm" if country["code"] == current else "secondary", height=44))
+        view.open()
 
     def choose_timezone(self) -> None:
         """A search box and the matching zones: a tap saves one (on the server, for the website too)."""

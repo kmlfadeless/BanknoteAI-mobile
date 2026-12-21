@@ -180,7 +180,7 @@ def test_the_steps_buttons(app):
     app.go("chat", chat_id="c1")
     assert screen.composer.disabled and buttons(screen, "Coin")
     press(screen, "Coin")
-    assert ("choose_kind", ("c1", "coin"), {}) in app.api.calls
+    assert ("choose_kind", ("c1", "coin", {"history": False, "buy": False}), {}) in app.api.calls
     app.api.view = dict(VIEW, phase="choose_era", messages=[])
     app.go("chat", chat_id="c1")
     press(screen, "Historical")
@@ -641,3 +641,70 @@ def test_a_chat_loaded_again_shows_the_rejected_only_result_as_not_yours(app):
     app.go("chat", chat_id="c1")
     [card] = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
     assert card.not_mine and not buttons(card, "This is not mine")
+
+
+def test_the_start_choices_go_with_banknote_or_coin(app):
+    from kivy.uix.checkbox import CheckBox
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="choose_kind", messages=[])
+    app.go("chat", chat_id="c1")
+    assert "Tell me about its history" in texts(screen.buttons)
+    boxes = [w for w in screen.buttons.walk(restrict=True) if isinstance(w, CheckBox)]
+    assert len(boxes) == 2 and not any(b.active for b in boxes)
+    boxes[1].active = True  # "I want to buy one"
+    press(screen, "Banknote")
+    assert ("choose_kind", ("c1", "banknote", {"history": False, "buy": True}), {}) in app.api.calls
+
+
+def test_a_new_list_opens_what_the_customer_chose_and_where_to_buy_shows_shops(app):
+    from banknoteai.ui.chat_screen import Details, ItemCard
+
+    picker = {**PICKER, "items": [{**PICKER["items"][0], "buyable": True}, PICKER["items"][1]]}
+    reply = {"messages": [{"role": "assistant", "text": "", "picker": picker}], "phase": "results",
+             "kind": "banknote", "found_count": 0, "mine": [], "more_search": False,
+             "wants": {"history": True, "buy": True}}
+    shops = {"country": "Germany", "source": "tavily", "offers": [
+        {"title": "10 Dollars UNC", "url": "https://shop.example.de/10", "site": "shop.example.de",
+         "price": "12,50 €"}]}
+    answers = app.api.answers
+    app.api.answers = lambda name: reply if name == "send" else shops if name == "offers" else answers(name)
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    screen.input.text = "red ten"
+    screen.send()
+    first, second = [w for w in screen.walk() if isinstance(w, ItemCard)]
+    assert ("details", ("c1", 1, 3), {}) in app.api.calls  # More details opened by itself
+    assert next(w for w in first.actions if isinstance(w, Details)).open
+    assert ("offers", ("c1", 1, 3), {}) in app.api.calls and "Where to buy, in Germany" in texts(first)
+    assert "12,50 €" in texts(first) and not buttons(first, "Where to buy")
+    assert not buttons(second, "Where to buy")  # not buyable: no name of our own for it
+
+
+def test_results_held_behind_a_question_can_be_shown_now(app):
+    reply = {"messages": [{"role": "assistant", "text": "What is on the back?"}], "phase": "describe",
+             "kind": "banknote", "found_count": 0, "mine": [], "more_search": False, "held": True}
+    answers = app.api.answers
+    app.api.answers = lambda name: reply if name == "send" else answers(name)
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    screen.input.text = "a 5 dollar note"
+    screen.send()
+    press(screen, "Show the results now")
+    assert app.api.calls[-1] == ("show_held", ("c1",), {})
+
+
+def test_the_country_for_shop_offers_is_a_setting(app):
+    answers = app.api.answers
+    app.api.answers = lambda name: {**answers(name), "offers_country": "DE", "offers_countries": [
+        {"code": "AT", "name": "Austria"}, {"code": "DE", "name": "Germany"}]} if name == "settings" \
+        else "AT" if name == "set_offers_country" else answers(name)
+    app.go("settings")
+    page = app.screens.get_screen("settings")
+    press(page, "Germany")
+    from kivy.base import EventLoop
+    modal = EventLoop.window.children[0]
+    press(modal, "Austria")
+    assert ("set_offers_country", ("AT",), {}) in app.api.calls
