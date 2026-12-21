@@ -611,10 +611,10 @@ def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
     assert app.opened[-1] == "https://en.numista.com/100"
 
 
-def test_one_result_offers_confirm_match_and_not_this_one_and_the_card_then_says_not_yours(app):
+def test_the_only_result_offers_not_this_one_without_confirm_match_and_the_card_then_says_not_yours(app):
     from banknoteai.ui.chat_screen import ItemCard
 
-    one = {**PICKER, "mine_buttons": True, "mine_label": "Confirm match", "not_mine_button": True,
+    one = {**PICKER, "mine_buttons": False, "not_mine_button": True,
            "not_mine_label": "Not this one",
            "items": PICKER["items"][:1]}
     app.api.view = {**VIEW, "messages": [*VIEW["messages"][:-1], {"role": "assistant", "text": "", "picker": one}]}
@@ -625,7 +625,7 @@ def test_one_result_offers_confirm_match_and_not_this_one_and_the_card_then_says
     app.go("chat", chat_id="c1")
     screen = app.screens.get_screen("chat")
     [card] = [w for w in screen.walk() if isinstance(w, ItemCard)]
-    assert buttons(card, "Not this one") and buttons(card, "Confirm match")
+    assert buttons(card, "Not this one") and not buttons(card, "Confirm match")
     press(card, "Not this one")
     assert app.api.calls[-1][0] == "not_mine" and app.api.calls[-1][1][1:] == (1, 3)
     assert "This is not my banknote" in texts(screen)
@@ -682,9 +682,14 @@ def test_what_the_assistant_wrote_and_found_is_shown_and_more_details_stay_close
     assert not next(w for w in first.actions if isinstance(w, Details)).open
     assert "Issued after the reform." in texts(first.history_box) and "450 Kč" in texts(first.offers)
     assert not any(c[0] in ("offers", "where_to_buy", "item_history") for c in app.api.calls)  # nothing asked again
-    assert buttons(first, "History") and buttons(first, "Where to buy") and not buttons(second, "Where to buy")
-    press(first, "Where to buy")
-    assert app.api.calls[-1] == ("where_to_buy", ("c1", 1, 3), {})
+    # An introduction is shown: "Full history"; offers are shown: no Where to buy (nothing asked twice).
+    assert buttons(first, "Full history") and not buttons(first, "History") and not buttons(first, "Where to buy")
+    assert not buttons(second, "Where to buy")
+    assert "see listing" not in texts(first.offers) and "Open listing" in texts(first.offers)
+    press(first, "Full history")
+    assert app.api.calls[-1] == ("item_history", ("c1", 1, 3), {})
+    first.apply_goals({"intro": "Issued after the reform.", "detail": "The full story."}, None)
+    assert not buttons(first, "Full history")  # the full story is in the chat: no button writes it again
 
 
 def test_results_held_behind_a_question_can_be_shown_now(app):

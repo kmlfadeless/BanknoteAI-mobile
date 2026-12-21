@@ -197,30 +197,36 @@ class ItemCard(Card):
         self.actions = []
         self.history_box = None  # the short history the assistant wrote for this result
         self.offers = None  # the shop offers the assistant found for this result
+        self.history_button = self.buy_button = None
         self.render()
         if active:
             details = Details(screen, self.number, picker.get("revision"))
             self.add_widget(details)
             self.actions.append(details)
-            answers = Row(height=44)  # the answer to this result: green Confirm match, then Not this one
-            if picker.get("mine_buttons"):
-                answers.add_widget(AppButton(picker.get("mine_label") or "Confirm match", self.choose, kind="confirm",
-                                             height=44))
-            if picker.get("not_mine_button"):  # the only result: saved as the answer, it can be rejected
-                answers.add_widget(AppButton(picker.get("not_mine_label") or "Not this one", self.reject,
-                                             kind="secondary", height=44))
-            if answers.children:
-                self.add_widget(answers)
-                self.actions.append(answers)
+            # One set of actions: the answer first (green Confirm match; Not this one for the only result, which is
+            # saved as the answer without a confirmation), then the requests to the assistant (History, Where to
+            # buy: quieter), at most three side by side (a phone is narrow), more on the next row.
             saving = mine_text(picker, self.number, None)[1]
-            goals = Row(height=40)  # the customer's requests to the assistant (history, shops): quieter buttons
+            buttons = []
+            if picker.get("mine_buttons"):
+                buttons.append(AppButton(picker.get("mine_label") or "Confirm match", self.choose, kind="confirm",
+                                         height=44))
+            if picker.get("not_mine_button"):
+                buttons.append(AppButton(picker.get("not_mine_label") or "Not this one", self.reject,
+                                         kind="secondary", height=44))
+            self.history_button = self.buy_button = None
             if item.get("history_available") and not saving:
-                goals.add_widget(AppButton("History", lambda: self.ask("history"), kind="choice", height=40))
+                self.history_button = AppButton("History", lambda: self.ask("history"), kind="choice", height=44)
+                buttons.append(self.history_button)
             if item.get("buyable") and not saving:
-                goals.add_widget(AppButton("Where to buy", lambda: self.ask("buy"), kind="choice", height=40))
-            if goals.children:
-                self.add_widget(goals)
-                self.actions.append(goals)
+                self.buy_button = AppButton("Where to buy", lambda: self.ask("buy"), kind="choice", height=44)
+                buttons.append(self.buy_button)
+            for start in range(0, len(buttons), 3):
+                row = Row(height=44)
+                for button in buttons[start:start + 3]:
+                    row.add_widget(button)
+                self.add_widget(row)
+                self.actions.append(row)
             if item.get("checkable"):
                 button = AppButton("Check in catalog", lambda: screen.post(
                     lambda chat_id: _api().verify(chat_id, self.number, picker.get("revision")),
@@ -264,11 +270,39 @@ class ItemCard(Card):
         """History or Where to buy: the request goes to the assistant (a chat turn); it decides how to answer."""
         revision = self.picker.get("revision")
         if goal == "history":
+            full = self.history_button is not None and self.history_button.text == "Full history"
             self.screen.post(lambda chat_id: _api().item_history(chat_id, self.number, revision),
-                             f"Tell me the history of number {self.number}")
+                             f"Tell me the {'full ' if full else ''}history of number {self.number}")
         else:
             self.screen.post(lambda chat_id: _api().where_to_buy(chat_id, self.number, revision),
                              f"Where can I buy number {self.number}?")
+
+    def apply_goals(self, history: dict, shop: dict | None):
+        """What the assistant already wrote or found (kept with the chat: nothing is asked again on a reload), and
+        the buttons that follow from it: "Full history" after an introduction, none once the full story is in the
+        chat; no Where to buy while offers are shown (it stays after a failed search or none found: try again)."""
+        if history.get("intro"):
+            self.show_history(history["intro"])
+        if shop:
+            self.show_offers(shop)
+        if self.history_button is not None:
+            self.history_button.text = "Full history" if history.get("intro") else "History"
+            if history.get("detail"):
+                self._drop(self.history_button)
+        if self.buy_button is not None and shop and shop.get("offers"):
+            self._drop(self.buy_button)
+
+    def _drop(self, button):
+        if button.parent is not None:
+            row = button.parent
+            row.remove_widget(button)
+            if not row.children and row in self.actions:
+                self.remove_widget(row)
+                self.actions.remove(row)
+        if button is self.history_button:
+            self.history_button = None
+        if button is self.buy_button:
+            self.buy_button = None
 
     def show_history(self, intro: str):
         """The short history the assistant wrote: apart from the catalog's details (its own tinted box)."""
@@ -280,25 +314,29 @@ class ItemCard(Card):
         self.add_widget(self.history_box)
 
     def show_offers(self, shop: dict):
-        """Shop pages from a web search (untrusted pages, opened in the browser); prices as the pages wrote them."""
+        """Shop offers from a web search (untrusted pages, opened in the browser), one compact card each: seller,
+        listing, the price as the page wrote it (or "see listing"), and the link."""
         if self.offers is not None:
             self.remove_widget(self.offers)
-        self.offers = Column(spacing=4)
+        self.offers = Column(spacing=6)
         country = shop.get("country") or ""
         self.offers.add_widget(Text(f"Where to buy, in {country}", bold=True))
         found = shop.get("offers") or []
         if not found:
-            self.offers.add_widget(Text(f"I found no shop pages for it in {country}."
-                                        if shop.get("outcome") == "no_relevant_results"
+            self.offers.add_widget(Text(f"I found no suitable offer for it in {country}. You can try again with "
+                                        f"Where to buy." if shop.get("outcome") == "no_relevant_results"
                                         else "The shop search did not work this time. You can try again later.",
                                         color=MUTED))
         for offer in found:
             links: list[str] = []
-            line = link(offer.get("title") or offer.get("site") or "", offer.get("url"), links)
-            line += f"\n[size=13sp]{escape(offer.get('site') or '')}" + (
-                f"  [b]{escape(offer['price'])}[/b]" if offer.get("price") else "") + (
-                "  [i]completed auction[/i]" if offer.get("completed") else "") + "[/size]"
-            self.offers.add_widget(Text(markup_text=line, links=links))
+            price = (f"[b]{escape(offer['price'])}[/b]" if offer.get("price") else "[i]see listing[/i]")
+            lines = [f"[size=13sp][color=5d6a61]{escape(offer.get('site') or '')}[/color][/size]",
+                     f"[b]{escape(offer.get('title') or offer.get('site') or '')}[/b]"
+                     + ("  [i]completed auction[/i]" if offer.get("completed") else ""),
+                     f"Price: {price}", link("Open listing", offer.get("url"), links)]
+            box = Card(background=GOLD_PALE, padding=8, spacing=2)
+            box.add_widget(Text(markup_text="\n".join(lines), links=links))
+            self.offers.add_widget(box)
         if found:
             self.offers.add_widget(Text("Found by a web search. Prices and availability may change: check the exact "
                                         "issue, its condition and the shipping costs on the shop's site. These shops "
@@ -687,12 +725,8 @@ class ChatScreen(Screen):
         if not goals or not self.pickers:
             return
         for card in self.pickers[-1].cards:
-            history = (goals.get("history") or {}).get(str(card.number)) or {}
-            if history.get("intro"):
-                card.show_history(history["intro"])
-            shop = (goals.get("offers") or {}).get(str(card.number))
-            if shop:
-                card.show_offers(shop)
+            card.apply_goals((goals.get("history") or {}).get(str(card.number)) or {},
+                             (goals.get("offers") or {}).get(str(card.number)))
 
     def by_description(self):
         if self.phase == "describe":  # before the first description: just the text box
