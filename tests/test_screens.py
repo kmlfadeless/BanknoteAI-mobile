@@ -593,3 +593,19 @@ def test_please_sign_in_again_only_when_the_server_refuses_the_sign_in(app):
     press(next(w for w in Window.children if isinstance(w, ModalView)), "Remove my account")
     Clock.tick()
     assert app.screens.current == "signin" and EXPIRED not in texts(signin) and not app.removing_account
+
+
+def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
+    from banknoteai.ui.chat_screen import ItemCard
+
+    app.go("chat", chat_id="c1")
+    card = next(w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)
+                and w.item.get("url") == "https://en.numista.com/100")
+    assert "Source: Numista · N#100" in card.about.text and "[u]Numista" not in card.about.text  # text, not a link
+    assert len([b for b in card.walk(restrict=True) if getattr(b, "text", "") == "Open on Numista"]) == 1
+    press(card, "Open on Numista")
+    assert app.opened[-1] == "https://en.numista.com/100"
+    app.go("found")
+    found = app.screens.get_screen("found")
+    press(found, "Open on Numista")
+    assert app.opened[-1] == "https://en.numista.com/100"

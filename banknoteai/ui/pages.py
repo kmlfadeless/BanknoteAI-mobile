@@ -22,7 +22,7 @@ from banknoteai.config import (AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_N
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
 from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
-                                   beside, dialog, icon, message, run, while_current)
+                                   beside, dialog, icon, message, numista_button, run, while_current)
 
 EDUCATIONAL = ("BanknoteAI is a free, non-commercial, experimental project, developed as part of the AI Engineering "
                "programme at Turing College. You are talking to an artificial intelligence: its answers and "
@@ -293,9 +293,7 @@ class FoundScreen(Page):
             parts.append("[b]Catalog item[/b]")
         if item.get("status"):
             parts.append(f"[i]{escape(item['status'])}[/i]")
-        if item.get("url"):
-            parts.append("Source: " + link(f"Numista · {item.get('numista_id')}", item["url"], links))
-        elif item.get("numista_id"):
+        if item.get("numista_id"):  # the record opens with its button below the text
             parts.append(f"Source: Numista · {escape(item['numista_id'])}")
         else:
             parts.append("Source: our AI's suggestion, not verified in the catalog")
@@ -316,6 +314,8 @@ class FoundScreen(Page):
                                                    kind="danger_soft")))
         else:
             box.add_widget(text)
+        if (numista := numista_button(item.get("url"))) is not None:
+            box.add_widget(numista)
         return box
 
     def remove(self, entry: dict, item: dict | None) -> None:

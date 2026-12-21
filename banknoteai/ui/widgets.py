@@ -153,6 +153,14 @@ class AppButton(Button):
         self._shape.pos, self._shape.size = self.pos, self.size
 
 
+def numista_button(url: str | None) -> AppButton | None:
+    """The catalog record on Numista as a button (a small link in the source line was hard to see and to tap).
+    None without an https link."""
+    if not url or not url.startswith("https://"):
+        return None
+    return AppButton("Open on Numista", lambda: android_bridge.open_url(url), kind="choice", height=44)
+
+
 class IconButton(AppButton):
     """An icon with its name in small print below it (the bottom menu, a card's actions). label is the name."""
 

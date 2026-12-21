@@ -25,8 +25,8 @@ from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import escape, link, to_markup
 from banknoteai.photos import PhotoProblem, prepare
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, INK, MUTED, AppButton, Card,
-                                   Column, IconButton, Picture, Row, Text, dialog, message, picture_from_bytes, run,
-                                   while_current)
+                                   Column, IconButton, Picture, Row, Text, dialog, message, numista_button,
+                                   picture_from_bytes, run, while_current)
 
 MAX_MESSAGE = 2000
 
@@ -45,11 +45,10 @@ def problem_text(error: Exception) -> str:
 
 # --- Pieces of a message -------------------------------------------------------------------------------------------------
 def source_line(item: dict, links: list[str]) -> str:
-    """"Source: Numista · N#…" (linked), or the server's own line (an AI suggestion), then the museum records."""
-    if item.get("source"):
+    """"Source: Numista · N#…" (the record opens with its button, numista_button), or the server's own line (an AI
+    suggestion), then the museum records."""
+    if item.get("source") and not item.get("url"):
         text, _ = to_markup(item["source"], links)
-    elif item.get("url"):
-        text = "Source: " + link(f"Numista · {item.get('numista_id')}", item["url"], links)
     else:
         text = f"Source: Numista · {escape(str(item.get('numista_id') or ''))}"
     museum = item.get("museum") or []
@@ -189,6 +188,9 @@ class ItemCard(Card):
         self.add_widget(self.pictures)
         self.about = Text("")
         self.add_widget(self.about)
+        numista = numista_button(item.get("url"))  # stays when the list is locked: it is the attribution
+        if numista is not None:
+            self.add_widget(numista)
         self.actions = []
         self.render()
         if active:
@@ -309,6 +311,8 @@ def cards_view(view: dict) -> Column:
             details = Details(None, card.get("number"), None, known={"more": card["more"]})
             panel.add_widget(details)
         panel.add_widget(Text(markup_text=f"[size=13sp]{source_line(card, links)}[/size]", links=links))
+        if (numista := numista_button(card.get("url"))) is not None:
+            panel.add_widget(numista)
         box.add_widget(panel)
     box.add_widget(Text(view.get("footer") or ""))
     return box
