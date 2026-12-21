@@ -8,7 +8,7 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 
 | Part | Where |
 |---|---|
-| Sign-in: the phone's browser, Google, a one-time code with PKCE, then an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
+| Sign-in: the phone's Google account sheet (Credential Manager, one tap); or a browser tab inside the app (Custom Tabs), Google, a one-time code with PKCE. Both end with an app token | `banknoteai/pkce.py`, `banknoteai/ui/app.py` |
 | The website's calls (the token, error messages, time limits) | `banknoteai/api.py` |
 | The token and the timezone, in the app's private storage | `banknoteai/storage.py` |
 | Times in the customer's timezone (Settings, as on the website; Europe/Berlin by default) | `banknoteai/timezones.py` |
@@ -16,14 +16,19 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 | Chats, Found, My photos, Settings | `banknoteai/ui/pages.py` |
 | A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
 | What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
-| Camera, gallery, links, the sign-in link back from the browser | `banknoteai/android_bridge.py` |
+| Camera, gallery, links in a tab inside the app, the sign-in link back from the tab | `banknoteai/android_bridge.py` |
 | Photos: turned upright, at most 2048 pixels, JPEG without EXIF (no location) | `banknoteai/photos.py` |
+| Slow answers: each reaches only the chat, the opening of a page and the sign-in it was asked for (`ChatScreen.call`, `Page.load`, the session in `run`); signing out empties the screens and the pictures in memory | `banknoteai/ui/chat_screen.py`, `banknoteai/ui/pages.py`, `banknoteai/ui/widgets.py` |
+| Who made it, the AI notice, and the website's Privacy Policy, Terms of Service and Legal Notice (linked, never copied) | `banknoteai/ui/pages.py`, `banknoteai/config.py` |
 
 The sign-in and the calls are described on the website's side in `docs/mobile-app.md` of the BanknoteAI repository.
 
 **Photos.** The camera app takes the picture into a new gallery entry that this app creates; the app reads it and
-deletes it at once, so it does not stay in the gallery. The app asks for no camera or storage permission. Photos are
-sent only to the website, which reads them with one AI call and keeps them only with "Save my photos" on.
+deletes it at once, so it does not stay in the gallery. If Android closes the app while the camera is open, the app
+deletes that entry at its next start: it notes each entry it makes (address and file name) in its private storage
+first, and deletes only those, never a photo chosen from the gallery. The app asks for no camera or storage
+permission. Photos are sent only to the website, which reads them with AI and keeps them only with "Save my photos"
+on (otherwise at most an hour in the server's memory, to compare them with the results' pictures).
 
 **Icons** are Google's [Material Icons](https://github.com/google/material-design-icons) (Apache License 2.0,
 `assets/MaterialIcons-LICENSE.txt`), the same as in the website's menu.

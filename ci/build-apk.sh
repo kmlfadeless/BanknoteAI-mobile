@@ -30,6 +30,10 @@ if [ ! -x "$sdk/build-tools/$build_tools/aidl" ]; then
     "$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" "build-tools;$build_tools" > /dev/null
 fi
 
+# python-for-android installs the pure-Python packages with a pip venv it makes in the cached build folder, and
+# reuses it: a half-upgraded pip there breaks the next build ("cannot import name 'capture_logging'"). Made anew.
+rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/venv
+
 # The passwords are for apksigner only: python-for-android and Gradle never see them.
 env -u KEYSTORE_PASSWORD -u KEY_PASSWORD buildozer android release
 

@@ -56,24 +56,40 @@ def dps(value):
     return [dp(v) for v in value] if isinstance(value, (tuple, list)) else dp(value)
 
 
+def _session() -> int:
+    """Which sign-in the app is in: it changes with every sign-in and sign-out (BanknoteApp.session)."""
+    return getattr(App.get_running_app(), "session", 0)
+
+
 def run(work: Callable, done: Callable | None = None, failed: Callable[[Exception], None] | None = None) -> None:
-    """work() on a background thread; done(result) or failed(error) back on the screen's thread."""
+    """work() on a background thread; done(result) or failed(error) back on the screen's thread. An answer that
+    comes after a sign-out or another sign-in is dropped: an old account's reply (or its refused token) never reaches
+    the screens of the next one."""
+    session = _session()
+
     def target():
         try:
             result = work()
         except Exception as error:  # shown by the screen; a signed-out token takes the app to the sign-in screen
-            Clock.schedule_once(lambda _dt, e=error: _failed(e, failed))
+            Clock.schedule_once(lambda _dt, e=error: _session() == session and _failed(e, failed))
             return
         if done is not None:
-            Clock.schedule_once(lambda _dt: done(result))
+            Clock.schedule_once(lambda _dt: _session() == session and done(result))
     threading.Thread(target=target, daemon=True).start()
+
+
+def while_current(owner, callback: Callable) -> Callable:
+    """callback(value), or nothing if owner (a page, the chat screen) was opened again or left since: its generation,
+    raised at each opening, has changed. A slower, older answer never replaces a newer one."""
+    generation = owner.generation
+    return lambda value: callback(value) if owner.generation == generation else None
 
 
 def _failed(error: Exception, failed: Callable | None) -> None:
     from banknoteai.api import SignedOut
 
     if isinstance(error, SignedOut):
-        App.get_running_app().signed_out()
+        App.get_running_app().signed_out(expired=error.by_server)
         return
     if failed is not None:
         failed(error)
@@ -88,8 +104,9 @@ class Text(Label):
 
     def __init__(self, text: str = "", markup_text: str | None = None, links: list[str] | None = None,
                  size: float = 15, color=INK, bold: bool = False, halign: str = "left", **kwargs):
+        # height 0 until the text is laid out: an empty line (a status not shown yet) takes no room
         super().__init__(markup=True, color=color, font_size=sp(size), bold=bold, halign=halign, valign="top",
-                         size_hint_y=None, **kwargs)
+                         size_hint_y=None, height=0, **kwargs)
         if markup_text is not None:
             self.text, self.links = markup_text, links or []
         else:
@@ -212,17 +229,24 @@ _cache: OrderedDict[str, bytes] = OrderedDict()  # the last pictures shown (in m
 _CACHE_SIZE = 60
 
 
+def forget_pictures() -> None:
+    """Empties the picture cache (signing out, clearing the account): it may hold the customer's own photos."""
+    _cache.clear()
+
+
 class Picture(Image):
     """A picture loaded in the background: the first of sources that loads (a public link, or one of our own
-    /api/ paths with the token); "No image" if none does. on_tap: what a tap does (open its page)."""
+    /api/ paths with the token); "No image" if none does, or on_gone(picture) when given (the row decides).
+    on_tap: what a tap does (open its page)."""
 
     page = StringProperty("")
 
-    def __init__(self, sources: list[str], page: str = "", height: float = 120, **kwargs):
+    def __init__(self, sources: list[str], page: str = "", height: float = 120, on_gone=None, **kwargs):
         super().__init__(size_hint_y=None, height=dp(height), fit_mode="contain", **kwargs)
         self.page = page
+        self.on_gone = on_gone
         self.sources = [s for s in sources if s]
-        self._show_placeholder() if not self.sources else self._load(0)
+        self._gone() if not self.sources else self._load(0)
 
     def _load(self, index: int) -> None:
         source = self.sources[index]
@@ -235,7 +259,7 @@ class Picture(Image):
             if index + 1 < len(self.sources):
                 self._load(index + 1)
             else:
-                self._show_placeholder()
+                self._gone()
 
         def loaded(data: bytes):
             _cache[source] = data
@@ -248,6 +272,12 @@ class Picture(Image):
         try:
             self.texture = CoreImage(io.BytesIO(data), ext=_ext(data)).texture
         except Exception:
+            self._gone()
+
+    def _gone(self) -> None:
+        if self.on_gone is not None:
+            self.on_gone(self)
+        else:
             self._show_placeholder()
 
     def _show_placeholder(self) -> None:

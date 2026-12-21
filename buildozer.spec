@@ -30,6 +30,10 @@ android.allow_backup = False
 # The sign-in link from the browser (banknoteai://signed-in) comes back to the running app.
 android.manifest.intent_filters = intent_filters.xml
 android.manifest.launch_mode = singleTask
+# Links and the browser sign-in open in a tab inside the app (Custom Tabs); singleTask closes it when the sign-in
+# link comes back. The one-tap sign-in uses Credential Manager with Google's ID token option.
+android.gradle_dependencies = androidx.browser:browser:1.8.0,androidx.credentials:credentials:1.3.0,androidx.credentials:credentials-play-services-auth:1.3.0,com.google.android.libraries.identity.googleid:googleid:1.1.1
+android.enable_androidx = True
 android.release_artifact = apk
 android.debug_artifact = apk
 # Pinned, so a build does not change when python-for-android does.
