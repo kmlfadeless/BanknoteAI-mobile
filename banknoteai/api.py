@@ -119,14 +119,18 @@ class Api:
         return self._send("GET", f"/api/chat/{chat_id}/progress")
 
     def image(self, path_or_url: str) -> bytes:
-        """A picture: our own (a saved photo, with the token) or a public one (Wikimedia Commons, the catalog)."""
+        """A picture: our own (a saved photo, with the token) or a public one (Wikimedia Commons, the catalog). Our own
+        is only ever asked for at the site's /api/ path; a refused token signs out as any other call does."""
         own = path_or_url.startswith("/")
         url = self.site + path_or_url if own else path_or_url
         headers = self._auth() if own else {}
         try:
-            response = self.http.get(url, headers=headers, timeout=QUICK)
+            response = self.http.get(url, headers=headers, timeout=QUICK, allow_redirects=not own)
         except requests.RequestException as error:
             raise ApiError("The picture could not be loaded.") from error
+        if own and response.status_code in (301, 302, 303, 401):
+            self._forget(headers["Authorization"][len("Bearer "):])
+            raise SignedOut("Please sign in again.", 401, by_server=True)
         if response.status_code != 200 or not response.headers.get("Content-Type", "").startswith("image/"):
             raise ApiError("The picture could not be loaded.", response.status_code)
         return response.content

@@ -155,6 +155,22 @@ def test_own_pictures_need_the_token_public_ones_do_not():
         client.image("https://example.org/page")
 
 
+def test_a_saved_photo_is_asked_for_with_the_token_and_a_refusal_is_told_apart():
+    client, tokens = api(Response(status=404, content=b"<html>", content_type="text/html"),
+                         Response(status=401, content=b"<html>", content_type="text/html"),
+                         Response(status=401, data={"error": "Please sign in."}))
+    with pytest.raises(ApiError) as gone:  # removed meanwhile (or another account's): not found, still signed in
+        client.image("/api/chat/c1/photos/p9")
+    assert gone.value.status == 404 and not isinstance(gone.value, SignedOut) and tokens.token == "tok"
+    assert client.http.sent[0][2]["allow_redirects"] is False  # our own photo: never followed elsewhere
+    with pytest.raises(ApiError) as public:  # a public picture's own refusal says nothing about our sign-in
+        client.image("https://upload.wikimedia.org/x.jpg")
+    assert not isinstance(public.value, SignedOut) and tokens.token == "tok"
+    with pytest.raises(SignedOut) as refused:
+        client.image("/api/chat/c1/photos/p1")
+    assert refused.value.by_server and tokens.token is None
+
+
 def test_signing_out_and_removing_the_account_forget_the_token():
     client, tokens = api(Response(data={"ok": True}))
     client.sign_out()

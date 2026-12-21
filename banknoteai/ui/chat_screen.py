@@ -28,9 +28,10 @@ from banknoteai.photos import PhotoProblem, prepare
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, HISTORY_TINT, INK, MUTED,
                                    AppButton, Card,
                                    Column, IconButton, Picture, Row, Text, dialog, message, numista_button,
-                                   picture_from_bytes, run, while_current)
+                                   open_photo, picture_from_bytes, run, small_copy, while_current)
 
 MAX_MESSAGE = 2000
+BACK_LABELS = {"chats": "Chats", "found": "Found", "photos": "Photos"}  # where the chat's Back button returns
 
 
 def _api():
@@ -70,21 +71,33 @@ def credits_line(credits: list[dict], links: list[str]) -> str:
 
 
 def pictures_row(images: list[str], links: list[str] | None, fallbacks: list[str] | None,
-                 height: float = 120) -> GridLayout:
+                 height: float = 120, credit_gone=None) -> GridLayout:
     """The item's pictures (front, back). One that does not load goes; when none is left, ONE "No image" (never the
-    customer's own photo: next to a result it reads as that result's picture)."""
+    customer's own photo: next to a result it reads as that result's picture). credit_gone(): the pictures' credit
+    no longer fits (as on the website): the catalog's picture replaced the credited one, or none is left."""
     row = GridLayout(cols=2, size_hint_y=None, height=dp(height), spacing=dp(6))
+    lost = []  # pictures that did not load (one may fail while it is made, before it is placed)
+
+    def fallback(picture, source):
+        picture.page = source  # the catalog's picture: a tap opens it, not the credited page
+        if credit_gone is not None:
+            credit_gone()
 
     def gone(picture):
         picture.lost = True  # also when it failed before it was placed
+        lost.append(picture)
         if picture.parent is row:
             row.remove_widget(picture)
+        if len(lost) == len(images[:2]):
+            if credit_gone is not None:
+                credit_gone()
             if not row.children:
                 row.add_widget(Picture([], height=height))
     for i, src in enumerate(images[:2]):
         sources = [src, (fallbacks or [None, None])[i] if i < len(fallbacks or []) else None]
         page = (links or [None, None])[i] if i < len(links or []) else None
-        picture = Picture([s for s in sources if s], page=page or src or "", height=height, on_gone=gone)
+        picture = Picture([s for s in sources if s], page=page or src or "", height=height, on_gone=gone,
+                          on_fallback=fallback)
         if not getattr(picture, "lost", False):
             row.add_widget(picture)
     if not row.children:
@@ -93,10 +106,11 @@ def pictures_row(images: list[str], links: list[str] | None, fallbacks: list[str
 
 
 def own_photos_row(photos: list[str]) -> GridLayout:
-    """The customer's saved photos under their message."""
+    """The customer's saved photos under their message, as small copies; a tap opens one full size (as the website's
+    chat does)."""
     row = GridLayout(cols=2, size_hint_y=None, height=dp(110), spacing=dp(6))
     for photo in photos[:2]:
-        row.add_widget(Picture([photo], height=110))
+        row.add_widget(Picture([small_copy(photo), photo], height=110, on_tap=lambda u=photo: open_photo(u)))
     return row
 
 
@@ -187,7 +201,9 @@ class ItemCard(Card):
         self.number = item.get("number")
         self.mine = False
         self.not_mine = False  # "This is not mine" was pressed
-        self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"))
+        self.about = None
+        self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"),
+                                     credit_gone=self.drop_credits)
         self.add_widget(self.pictures)
         self.about = Text("")
         self.add_widget(self.about)
@@ -255,6 +271,11 @@ class ItemCard(Card):
         lines.append(f"[size=13sp]{source_line(item, links)}[/size]")
         self.about.text, self.about.links = "\n".join(lines), links
         self.background = GREEN_SOFT if self.mine and not self.not_mine else CARD
+
+    def drop_credits(self):
+        """The credited pictures are not the ones shown (the catalog's came instead, or none): no credit line."""
+        if self.item.pop("credits", None) and self.about is not None:
+            self.render()
 
     def choose(self):
         text, saving = mine_text(self.picker, self.number, self.screen.kind)
@@ -324,6 +345,9 @@ class ItemCard(Card):
     def lock(self):
         for widget in self.actions:
             if isinstance(widget, Details) and widget.loaded:
+                figures = getattr(widget, "figures", None)
+                if figures is not None and figures.parent is widget.content:
+                    widget.content.remove_widget(figures)  # its numbers now mean the newer list
                 continue  # opened details stay readable
             self.remove_widget(widget)
         self.actions = []
@@ -339,7 +363,8 @@ class ItemCard(Card):
                 self.item["credits"] = found["credits"]
             index = self.children.index(self.pictures)
             self.remove_widget(self.pictures)
-            self.pictures = pictures_row(self.item["images"], self.item["links"], self.item["fallbacks"])
+            self.pictures = pictures_row(self.item["images"], self.item["links"], self.item["fallbacks"],
+                                         credit_gone=self.drop_credits)
             self.add_widget(self.pictures, index=index)
         self.render()
 
@@ -438,10 +463,19 @@ def cards_view(view: dict) -> Column:
                               size=17))
         links: list[str] = []
         if card.get("images"):
-            panel.add_widget(pictures_row(card["images"], card.get("links"), card.get("fallbacks")))
-            if card.get("credits"):
-                panel.add_widget(Text(markup_text=credits_line(card["credits"], links), links=links))
-                links = []
+            credit = Text(markup_text=credits_line(card["credits"], links), links=links) if card.get("credits") \
+                else None
+            links = []
+            dropped = []
+
+            def credit_gone(credit=credit, panel=panel, dropped=dropped):
+                dropped.append(True)
+                if credit is not None and credit.parent is panel:
+                    panel.remove_widget(credit)
+            panel.add_widget(pictures_row(card["images"], card.get("links"), card.get("fallbacks"),
+                                          credit_gone=credit_gone))
+            if credit is not None and not dropped:
+                panel.add_widget(credit)
         for label, value in card.get("rows") or []:
             panel.add_widget(Text(markup_text=f"[b]{escape(str(label))}:[/b] {escape(str(value))}"))
         if card.get("about"):
@@ -518,7 +552,8 @@ class ChatScreen(Screen):
 
         layout = BoxLayout(orientation="vertical", padding=(dp(10), dp(8)), spacing=dp(6))
         head = Row(height=52)
-        head.add_widget(IconButton("back", "Chats", lambda: App.get_running_app().go("chats"), width=60, height=52))
+        self.back_button = IconButton("back", "Chats", lambda: App.get_running_app().back(), width=60, height=52)
+        head.add_widget(self.back_button)
         self.title = Text("", bold=True, color=GREEN)
         self.title.size_hint_y, self.title.valign = 1, "middle"
         head.add_widget(self.title)
@@ -573,6 +608,7 @@ class ChatScreen(Screen):
         """notice: a line shown under the messages once loaded (why the chat was loaded again). draft: text to put
         back in the text box if it is empty (a message that could not be sent)."""
         self.leave()
+        self.back_button.rename(BACK_LABELS.get(App.get_running_app().back_to, "Chats"))
         if chat_id:
             self.chat_id = chat_id
         chat_id = self.chat_id

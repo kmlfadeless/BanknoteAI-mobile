@@ -29,7 +29,17 @@ The sign-in and the calls are described on the website's side in `docs/mobile-ap
 |---|---|
 | Your chats | `GET /api/chats?limit=10`, the last active first. When the list is scrolled near its end (or with Load more under it), the next 10: `GET /api/chats?limit=10&before=<next>`, with the `next` of the previous answer, until it is null. "Loading…" shows while a page comes; one request at a time; a chat that is already on the list is not added twice. Deleting a chat loads the list again from its first page |
 | Found | `GET /api/found?page=N`: 20 items a page, Previous / Next and "Page X of Y". A chat's card shows its items on this page; its "Remove all" and its count ("3 banknotes") cover all of its items in Found. After a removal the same page is asked for again: when it is now empty, the server answers with the page before it |
-| My photos | `GET /api/photos?page=N`: 20 a page, as Found; each photo is shown as its small copy (`thumb_url`, at most 320 pixels) |
+| My photos | `GET /api/photos?page=N`: 20 a page, as Found; each photo is shown as its small copy (`thumb_url`, at most 320 pixels). A tap opens the saved photo full size in the app (`url`, asked for only then) |
+
+A chat opened from Found or My photos has a Back button to that page (Android's Back too), which comes back on the same
+page at the same place; the menu opens a page from its first page, as the website's menu. Another sign-in starts on the
+first pages again.
+
+**Saved photos full size.** A tap on a saved photo (My photos, or under the customer's message in a chat) opens it over
+the whole screen: two fingers zoom, one moves a zoomed photo, a double tap shows the whole photo again; Close or
+Android's Back closes it. The photo is asked for through the app's own call with the token, never in a browser; it is
+kept only as the shown picture while the viewer is open (not in the picture cache, never on the phone's storage), and
+signing out closes the viewer. A photo removed meanwhile says so.
 
 **Sending photos.** In the photo step (the chat asks for a photo: after By photo, or later when the assistant asks
 for another side) the text box is off and its Send button sends the photos: "Send photo" or "Send 2 photos" in green,
@@ -47,7 +57,8 @@ on (otherwise at most an hour in the server's memory, to compare them with the r
 `assets/MaterialIcons-LICENSE.txt`), the same as in the website's menu.
 
 **Pictures** of results come from Wikimedia Commons, museum records or the catalog's own links, as on the website.
-They are kept in memory while the app runs, never on the phone's storage.
+They are kept in memory while the app runs, never on the phone's storage. When the catalog's picture is shown instead
+of a credited Commons picture (or none loads), the credit line goes, as on the website.
 
 ## Tests
 

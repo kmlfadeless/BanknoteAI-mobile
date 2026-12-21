@@ -17,12 +17,11 @@ from kivy.uix.textinput import TextInput
 
 from banknoteai import __version__, android_bridge, timezones
 from banknoteai.chatlogic import delete_choices, entry_items, found_tag, near_end
-from banknoteai.config import (AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, SITE_URL,
-                               TERMS_URL)
+from banknoteai.config import AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, TERMS_URL
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
 from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
-                                   beside, dialog, icon, message, numista_button, run, while_current)
+                                   beside, dialog, icon, message, numista_button, open_photo, run, while_current)
 
 EDUCATIONAL = ("BanknoteAI is a free, non-commercial, experimental project, developed as part of the AI Engineering "
                "programme at Turing College. You are talking to an artificial intelligence: its answers and "
@@ -108,30 +107,45 @@ class Page(Screen):
 
 class PagedPage(Page):
     """A page of a list the server splits into pages (Found, My photos: 20 items each), with Previous / Next.
-    Only the page shown is asked for, with its pictures."""
+    Only the page shown is asked for, with its pictures. Back from a chat opened here returns to the same page, at
+    the same place on it; the menu opens page 1 (as the website's menu)."""
 
     key = ""  # the list in the server's answer
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.page = 1
+        self.left_at: float | None = None  # where the list was scrolled to when it was left
 
     def fetch(self, page: int) -> dict: ...
 
-    def open(self, page: int = 1, **_kwargs):
-        self.page = max(int(page), 1)
+    def open(self, page: int = 1, back: bool = False, **_kwargs):
+        """back: returning from a chat opened from this page: the page and the place on it as they were left."""
+        place = self.left_at if back else None
+        self.page = self.page if back else max(int(page), 1)
+        self.left_at = None
         self.scroll.scroll_y = 1
-        self.load(lambda: self.fetch(self.page), self.shown)
+        asked = self.page
+        self.load(lambda: self.fetch(asked), lambda data: self.shown(data, place))
+
+    def leave(self) -> None:
+        self.left_at = self.scroll.scroll_y
+
+    def reset(self) -> None:
+        super().reset()
+        self.page, self.left_at = 1, None  # another account starts on page 1
 
     def again(self) -> None:
         """The same page again: after a removal the server answers with the last page if this one is now empty."""
         self.open(page=self.page)
 
-    def shown(self, data: dict) -> None:
+    def shown(self, data: dict, place: float | None = None) -> None:
         self.page = data.get("page") or 1
         self.show(data.get(self.key) or [])
         if (data.get("pages") or 1) > 1:
             self.body.add_widget(pager(self.page, data["pages"], lambda p: self.open(page=p)))
+        if place is not None:  # once the page is laid out (its pictures have fixed heights)
+            Clock.schedule_once(while_current(self, lambda _dt: setattr(self.scroll, "scroll_y", place)), .1)
 
     def show(self, rows: list[dict]) -> None: ...
 
@@ -429,9 +443,13 @@ class FoundScreen(PagedPage):
                              + (f" ({escape(who)})" if who else ""))
             parts.append(f"Picture{'s' if len(pictures) > 1 else ''}: " + "; ".join(named))
         records = item.get("open_sources") or []
-        if records:
-            parts.append(f"Museum record{'s' if len(records) > 1 else ''}: "
-                         + ", ".join(link(r.get("source") or "Museum", r.get("url"), links) for r in records))
+        if records:  # each with its years, material and size, as on the website's Found page
+            named = []
+            for r in records:
+                known = "; ".join(str(r[k]) for k in ("years", "material", "dimensions") if r.get(k))
+                named.append(link(r.get("source") or "Museum", r.get("url"), links)
+                             + (f" ({escape(known)})" if known else ""))
+            parts.append(f"Museum record{'s' if len(records) > 1 else ''}: " + "; ".join(named))
         text = Text(markup_text="\n".join(parts), links=links)
         if several:  # each item has its own Remove; the one at the bottom removes them all
             box.add_widget(beside(text, IconButton("unfound", "Remove", lambda: self.remove(entry, item),
@@ -457,7 +475,8 @@ class FoundScreen(PagedPage):
 
 # --- My photos ---------------------------------------------------------------------------------------------------------
 class PhotosScreen(PagedPage):
-    """My photos, 20 a page, each as its small copy (thumb_url): the app never shows the saved photo full size."""
+    """My photos, 20 a page, each as its small copy (thumb_url); a tap opens the saved photo full size in the app
+    (asked for only then)."""
 
     title = "My photos"
     key = "photos"
@@ -468,13 +487,14 @@ class PhotosScreen(PagedPage):
     def show(self, photos: list[dict]) -> None:
         self.body.clear_widgets()
         self.body.add_widget(Text("The photos you uploaded for a search while Save my photos was on (Settings). Only "
-                                  "you see them. Removing a photo keeps what was read from it in its chat.",
-                                  color=MUTED))
+                                  "you see them. Tap a photo to see it full size. Removing a photo keeps what was "
+                                  "read from it in its chat.", color=MUTED))
         if not photos:
             self.body.add_widget(Text("No saved photos."))
         for photo in photos:
             card = Card(spacing=8)
-            card.add_widget(Picture([photo.get("thumb_url") or photo["url"]], height=200))  # url: an older server
+            card.add_widget(Picture([photo.get("thumb_url") or photo["url"]], height=200,  # url: an older server
+                                    on_tap=lambda u=photo["url"]: open_photo(u)))
             texts = Column(spacing=2)
             texts.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
             texts.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
@@ -558,9 +578,8 @@ class SettingsScreen(Page):
         card.add_widget(AppButton("Remove my account", self.remove, kind="danger"))
         card.add_widget(AppButton("Sign out", self.sign_out, kind="secondary"))
         self.body.add_widget(card)
-        links: list[str] = []
-        self.body.add_widget(Text(markup_text=link("How the search works", SITE_URL + "/help", links), links=links,
-                                  halign="center"))
+        # No "How the search works": the website's help page is for signed-in website visitors only, and the app's
+        # sign-in is not one: the link led to Google's sign-in instead of the help.
         self.body.add_widget(legal_links())
 
     @staticmethod

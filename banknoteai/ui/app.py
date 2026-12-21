@@ -29,6 +29,7 @@ class BanknoteApp(App):
     icon = os.path.join(ASSETS, "icon.png")
     session = 0  # +1 at every sign-in and sign-out: answers to an earlier session's calls are dropped (widgets.run)
     removing_account = False  # while "Remove my account" runs: the server ends the sign-in on purpose
+    back_to = "chats"  # where a chat's Back returns: the chat list, or the Found or My photos page it was opened from
 
     def build(self):
         from banknoteai.ui.chat_screen import ChatScreen
@@ -91,24 +92,31 @@ class BanknoteApp(App):
         screen = self.screens.get_screen(name)
         leaving = self.screens.current_screen
         if leaving is not None and leaving is not screen and hasattr(leaving, "leave"):
-            leaving.leave()  # the chat stops asking about its progress; its late answers are dropped
+            leaving.leave()  # the chat stops asking about its progress; a paged list keeps its place
+        if name == "chat" and leaving is not screen:
+            self.back_to = leaving.name if leaving is not None and leaving.name in ("found", "photos") else "chats"
         self.screens.current = name
         signed_in = name != "signin"
         self.menu.opacity, self.menu.disabled = (1, False) if signed_in else (0, True)
         self.menu.height = dp(MENU_HEIGHT) if signed_in else 0
-        current = "chats" if name == "chat" else name
+        current = self.back_to if name == "chat" else name
         for menu_name, button in self.menu_buttons.items():
             button.fill = widgets.GREEN if menu_name == current else widgets.GREEN_SOFT
             button.color = (1, 1, 1, 1) if menu_name == current else widgets.GREEN
         screen.open(**kwargs)
 
+    def back(self) -> None:
+        """From a chat: to where it was opened from (Found and My photos on the same page as left)."""
+        self.go(self.back_to, back=True)
+
     def _key(self, _window, key, *_args):
-        """Android's Back: from a chat or a page to the chat list; from the chat list the app closes."""
+        """Android's Back: from a chat to where it was opened from, from a page to the chat list; from the chat list
+        the app closes. An open dialog or photo closes first (they take Back before this)."""
         if key != 27:
             return False
         if self.screens.current in ("chats", "signin"):
             return False
-        self.go("chats")
+        self.back() if self.screens.current == "chat" else self.go("chats")
         return True
 
     # --- Sign-in ---------------------------------------------------------------------------------------------------
@@ -156,6 +164,8 @@ class BanknoteApp(App):
         answer, and the screens and the pictures in memory are emptied."""
         self.session += 1
         widgets.forget_pictures()
+        widgets.close_photo_viewer()
+        self.back_to = "chats"
         for screen in self.screens.screens:
             if hasattr(screen, "reset"):
                 screen.reset()

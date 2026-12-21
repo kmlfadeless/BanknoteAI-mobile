@@ -994,3 +994,216 @@ def test_a_later_question_for_another_photo_uses_send_photo_too(app):
     screen.send_button.dispatch("on_release")
     name, (chat_id, sent), _ = app.api.calls[-1]
     assert name == "submit_photos" and chat_id == "c1" and len(sent) == 1
+
+
+# --- A saved photo full size; Back to the page a chat was opened from -------------------------------------------------
+def a_png():
+    import io
+
+    from PIL import Image
+
+    data = io.BytesIO()
+    Image.new("RGB", (64, 48), "red").save(data, "PNG")
+    return data.getvalue()
+
+
+def test_a_saved_photo_opens_full_size_in_the_app_only_when_tapped(app):
+    from kivy.core.window import Window
+
+    from banknoteai.ui import widgets
+    from banknoteai.ui.widgets import Picture, PhotoViewer
+
+    full = "/api/chat/c1/photos/p1"
+    app.api.replies["image"] = lambda url: a_png() if url == full else b"not a picture"
+    app.go("photos")
+    screen = app.screens.get_screen("photos")
+    [thumb] = [p for p in screen.walk() if isinstance(p, Picture)]
+    assert ("image", (full,), {}) not in app.api.calls  # the list asks for the small copy only
+    thumb.on_tap()
+    viewer = PhotoViewer.current
+    assert viewer is not None and viewer in Window.children
+    assert app.api.calls[-1] == ("image", (full,), {})  # with the token, through the app's own call
+    assert viewer.zoom.image.texture is not None and not app.opened  # shown here, never in a browser
+    assert full not in widgets._cache  # not kept once the viewer closes
+    assert Window.dispatch("on_keyboard", 27, 0, "", []) is True  # Android's Back closes the photo first
+    assert PhotoViewer.current is None and viewer.zoom.image.texture is None
+    assert app.screens.current == "photos"
+
+
+def test_a_photo_in_a_chat_opens_full_size_too(app):
+    from banknoteai.ui.chat_screen import own_photos_row
+    from banknoteai.ui.widgets import PhotoViewer
+
+    row = own_photos_row(["/api/chat/c1/photos/p1"])
+    [picture] = row.children
+    assert picture.sources == ["/api/chat/c1/photos/p1?size=thumb", "/api/chat/c1/photos/p1"]
+    picture.on_tap()
+    assert PhotoViewer.current.url == "/api/chat/c1/photos/p1"
+    PhotoViewer.current.dismiss(animation=False)
+
+
+def test_a_removed_photo_or_a_failed_download_is_said_in_the_viewer(app):
+    from banknoteai.ui.widgets import PhotoViewer, open_photo
+
+    app.api.replies["image"] = lambda url: (_ for _ in ()).throw(ApiError("Not found", 404))
+    open_photo("/api/chat/c1/photos/gone")
+    viewer = PhotoViewer.current
+    assert "no longer available" in texts(viewer) and not buttons(viewer, "Try again")
+    app.api.replies["image"] = lambda url: (_ for _ in ()).throw(ApiError("No connection"))
+    open_photo("/api/chat/c1/photos/p1")
+    viewer = PhotoViewer.current
+    assert "could not be loaded" in texts(viewer)
+    app.api.replies["image"] = lambda url: a_png()
+    press(viewer, "Try again")
+    assert viewer.zoom.image.texture is not None and "could not be loaded" not in texts(viewer)
+    press(viewer, "Close")
+    assert PhotoViewer.current is None
+
+
+def test_a_closed_viewer_or_another_account_never_gets_the_late_photo(app, later):
+    from kivy.clock import Clock
+
+    from banknoteai.api import SignedOut
+    from banknoteai.ui.widgets import PhotoViewer, open_photo
+
+    app.api.replies["image"] = lambda url: a_png()
+    open_photo("/api/chat/c1/photos/p1")
+    viewer = PhotoViewer.current
+    press(viewer, "Close")
+    later("image", "/api/chat/c1/photos/p1")  # the photo arrives after the viewer was closed
+    assert viewer.zoom.image.texture is None
+    open_photo("/api/chat/c1/photos/p1")
+    viewer = PhotoViewer.current
+    app.signed_out()  # signing out closes the photo
+    assert PhotoViewer.current is None
+    later("image", "/api/chat/c1/photos/p1")
+    assert viewer.zoom.image.texture is None
+    app.storage.set("tok")
+    app.signed_in()
+    app.api.replies["image"] = lambda url: (_ for _ in ()).throw(SignedOut("Please sign in again.", by_server=True))
+    open_photo("/api/chat/c1/photos/p1")
+    later("image", "/api/chat/c1/photos/p1")  # the server refused the sign-in: as any other call
+    Clock.tick()
+    assert PhotoViewer.current is None and app.screens.current == "signin"
+    assert "Please sign in again" in texts(app.screens.get_screen("signin"))
+
+
+def three_pages_of_found(app):
+    def found(page=None):
+        page = min(page or 1, 3)
+        return {"entries": [found_entry(f"c{page}", [page])], "page": page, "pages": 3, "per_page": 20,
+                "total": 41}
+    app.api.replies["found"] = found
+
+
+def test_back_from_a_chat_returns_to_the_page_it_was_opened_from(app):
+    from kivy.core.window import Window
+
+    three_pages_of_found(app)
+    app.go("found")
+    found = app.screens.get_screen("found")
+    press(found, "Next")
+    press(found, "Next")
+    assert "Page 3 of 3" in texts(found)
+    press(found, "Chat")
+    chat = app.screens.get_screen("chat")
+    assert app.screens.current == "chat" and chat.back_button.label == "Found"
+    assert app.menu_buttons["found"].fill[:3] != app.menu_buttons["chats"].fill[:3]
+    chat.back_button.dispatch("on_release")
+    assert app.screens.current == "found" and app.api.calls[-1] == ("found", (3,), {})
+    assert "Page 3 of 3" in texts(found)
+    press(found, "Chat")
+    assert Window.dispatch("on_keyboard", 27, 0, "", []) is True  # Android's Back: the same
+    assert app.screens.current == "found" and app.api.calls[-1] == ("found", (3,), {})
+    app.go("found")  # the menu opens the first page, as the website's menu
+    assert app.api.calls[-1] == ("found", (1,), {})
+    app.go("chats")
+    app.go("chat", chat_id="c1")  # opened from the chat list
+    assert chat.back_button.label == "Chats"
+    chat.back_button.dispatch("on_release")
+    assert app.screens.current == "chats"
+
+
+def test_back_to_my_photos_keeps_its_page_and_another_account_starts_on_page_one(app):
+    def photos(page=None):
+        page = min(page or 1, 2)
+        return {"photos": [{"id": f"p{page}", "chat_id": "c1", "chat_title": "Demo", "url": f"/api/photo/{page}",
+                            "thumb_url": f"/api/photo/{page}/thumb", "created_at": "2026-12-19T21:00:00+00:00"}],
+                "page": page, "pages": 2, "per_page": 20, "total": 21}
+    app.api.replies["photos"] = photos
+    app.go("photos")
+    screen = app.screens.get_screen("photos")
+    press(screen, "Next")
+    press(screen, "Chat")
+    assert app.screens.get_screen("chat").back_button.label == "Photos"
+    app.back()
+    assert app.screens.current == "photos"
+    assert [c for c in app.api.calls if c[0] == "photos"][-1] == ("photos", (2,), {})
+    three_pages_of_found(app)
+    app.go("found")
+    press(app.screens.get_screen("found"), "Next")
+    press(app.screens.get_screen("found"), "Chat")
+    app.signed_out()  # another account: nothing of the earlier navigation stays
+    app.storage.set("tok2")
+    app.signed_in()
+    assert app.back_to == "chats" and screen.page == 1 and app.screens.get_screen("found").page == 1
+    app.go("chat", chat_id="c1")
+    app.back()
+    assert app.screens.current == "chats"
+
+
+# --- Differences from the website found in the final check -----------------------------------------------------------
+def test_a_credit_goes_when_the_catalogs_picture_replaces_the_credited_one(app):
+    from banknoteai.ui.chat_screen import ItemCard
+
+    item = dict(PICKER["items"][0], images=["https://commons.example/1.jpg"], links=["https://commons.example/1"],
+                fallbacks=["https://img.example/credited-1.jpg"], credits=[{"author": "Ann", "licence": "CC0",
+                                                                    "page": "https://commons.example/1"}])
+    app.api.view = dict(VIEW, messages=[{"role": "assistant", "text": "", "picker": dict(PICKER, items=[item])}])
+
+    def image(url):
+        if "commons" in url:
+            raise ApiError("The picture could not be loaded.", 404)
+        return a_png()
+    app.api.replies["image"] = image
+    app.api.replies["pictures"] = lambda *a: {"revision": 3, "items": {}}  # no other pictures found meanwhile
+    app.go("chat", chat_id="c1")
+    [card] = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
+    [picture] = card.pictures.children
+    assert picture.page == "https://img.example/credited-1.jpg" and picture.texture is not None
+    assert "Ann" not in texts(card) and "Picture" not in card.about.text  # not credited to the Commons author
+    app.api.replies["image"] = lambda url: (_ for _ in ()).throw(ApiError("x", 404))
+    app.go("chat", chat_id="c1")  # neither loads: "No image" and no credit either
+    [card] = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
+    assert "Ann" not in texts(card)
+
+
+def test_an_older_lists_opened_details_lose_their_printing_figures_button(app):
+    from banknoteai.ui.chat_screen import Details, ItemCard
+
+    app.api.replies["details"] = lambda *a: {"more": [["Country", "Demo Republic"]], "figures": None}
+    app.go("chat", chat_id="c1")
+    card = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)][-1]
+    details = next(w for w in card.actions if isinstance(w, Details))
+    details.flip()
+    assert buttons(card, "Show printing figures")
+    card.lock()  # a newer list came: this one's numbers mean the new one
+    assert not buttons(card, "Show printing figures") and "Demo Republic" in texts(card)
+
+
+def test_found_shows_a_museum_records_years_material_and_size(app):
+    entry = found_entry("c1", [1])
+    entry["items"][0]["open_sources"] = [{"source": "Europeana", "url": "https://eu.example/1", "years": "1990",
+                                          "material": "Paper", "dimensions": "150 × 70 mm"},
+                                         {"source": "Smithsonian", "url": "https://si.example/2"}]
+    app.api.replies["found"] = lambda page=None: {"entries": [entry], "page": 1, "pages": 1, "per_page": 20,
+                                                  "total": 1}
+    app.go("found")
+    shown = texts(app.screens.get_screen("found"))
+    assert "Europeana" in shown and "(1990; Paper; 150 × 70 mm)" in shown and "Smithsonian" in shown
+
+
+def test_settings_have_no_link_to_the_websites_sign_in_only_help(app):
+    app.go("settings")
+    screen = app.screens.get_screen("settings")
+    assert "How the search works" not in texts(screen) and buttons(screen, "Privacy Policy")
