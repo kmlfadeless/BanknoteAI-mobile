@@ -1,5 +1,5 @@
 """The website's /api/ calls (docs/mobile-app.md in the BanknoteAI repository). Synchronous: the screens run them in a
-background thread (banknoteai/ui/tasks.py)."""
+background thread (run() in banknoteai/ui/widgets.py)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,16 @@ from banknoteai.config import SITE_URL, USER_AGENT
 
 QUICK = 20  # seconds: reads and settings
 SLOW = 180  # seconds: a chat turn (the server allows 120 s per request)
+
+# Refusals the server answers in its own words (JSON "error"): 400 a wrong request, 409 a step that no longer fits
+# (an older list, other answers still running, today's AI limit). Shown as they are, not as a failure.
+REFUSALS = (400, 409, 413, 429)
+MESSAGES = {404: "This was not found. It may have been deleted.",
+            413: "The photos are too large.",
+            429: "Too many requests at once. Please wait a moment and try again.",
+            502: "The assistant is not available right now. Please try again in a moment.",
+            503: "The assistant is not available right now.",
+            504: "The server took too long to answer. Please try again."}
 
 
 class ApiError(Exception):
@@ -20,7 +30,12 @@ class ApiError(Exception):
 
 
 class SignedOut(ApiError):
-    """The token is missing, expired or revoked: the app shows the sign-in screen."""
+    """The token is missing, expired or revoked: the app shows the sign-in screen. by_server: the server refused it
+    (expired or revoked), not just none kept here."""
+
+    def __init__(self, message: str, status: int = 401, by_server: bool = False):
+        super().__init__(message, status)
+        self.by_server = by_server
 
 
 class TokenStore:
@@ -61,13 +76,17 @@ class Api:
     def me(self) -> dict:
         return self._send("GET", "/api/app/me")["user"]
 
-    def sign_out(self) -> None:
+    def sign_out(self, token: str | None = None) -> None:
+        """Forgets the token here and ends it on the server (offline it simply expires there). token: the one to end
+        when the app already forgot it (it signs out on the screen at once, then tells the server)."""
+        token = token or self.tokens.get()
+        self._forget(token)
+        if not token:
+            return
         try:
-            self._send("POST", "/api/app/logout")
+            self._send("POST", "/api/app/logout", token=token)
         except ApiError:
             pass  # signed out here anyway
-        finally:
-            self.tokens.set(None)
 
     # --- Reads -----------------------------------------------------------------------------------------------------
     def chats(self) -> list[dict]:
@@ -172,14 +191,22 @@ class Api:
     def _turn(self, chat_id: str, action: str, body: dict) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/{action}", json=body, timeout=SLOW)
 
-    def _auth(self) -> dict:
-        token = self.tokens.get()
+    def _auth(self, token: str | None = None) -> dict:
+        token = token or self.tokens.get()
         if not token:
             raise SignedOut("Please sign in.", 401)
         return {"Authorization": f"Bearer {token}"}
 
-    def _send(self, method: str, path: str, *, json=None, files=None, auth: bool = True, timeout: int = QUICK):
-        headers = self._auth() if auth else {}
+    def _forget(self, token: str | None) -> None:
+        """A refused token is forgotten, unless another sign-in has replaced it meanwhile (a late answer to an old
+        account's request must not sign out the new one)."""
+        if token and self.tokens.get() == token:
+            self.tokens.set(None)
+
+    def _send(self, method: str, path: str, *, json=None, files=None, auth: bool = True, timeout: int = QUICK,
+              token: str | None = None):
+        headers = self._auth(token) if auth else {}
+        sent_token = headers.get("Authorization", "")[len("Bearer "):] or None
         try:
             response = self.http.request(method, self.site + path, json=json, files=files, headers=headers,
                                          timeout=timeout, allow_redirects=False)
@@ -192,14 +219,12 @@ class Api:
         except ValueError:
             data = None
         if response.status_code == 401 or (auth and response.status_code in (301, 302, 303)):
-            self.tokens.set(None)
-            raise SignedOut("Please sign in again.", 401)
+            self._forget(sent_token)
+            raise SignedOut("Please sign in again.", 401, by_server=True)
         if not response.ok or not isinstance(data, dict):
             message = data.get("error") if isinstance(data, dict) else None
-            if not message:
-                message = {404: "This was not found. It may have been deleted.",
-                           413: "The photos are too large.",
-                           503: "The assistant is not available right now."}.get(
-                    response.status_code, "The server ran into a problem. Please try again in a moment.")
+            if not message:  # the web server's own pages (nginx: 413, 429, 502, 504) have no JSON
+                message = MESSAGES.get(response.status_code,
+                                       "The server ran into a problem. Please try again in a moment.")
             raise ApiError(message, response.status_code)
         return data

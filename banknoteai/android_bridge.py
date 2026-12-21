@@ -1,18 +1,25 @@
 """What only Android does: opening links in a tab inside the app, receiving the sign-in link
 (banknoteai://signed-in), taking a photo with the phone's camera app and choosing photos from the gallery. On a
 computer (development) links open in the default browser, and photos are chosen from files
-(banknoteai/ui/photo_panel.py).
+(ChatScreen.choose_photos in banknoteai/ui/chat_screen.py).
 
 Photos: the camera app writes into a new MediaStore entry this app creates (no storage permission from Android 10 on,
 no camera permission: the camera app takes the picture). The app copies it into its own cache, reads it and deletes
 both the copy and the entry, so the photo does not stay in the gallery. Photos chosen from the gallery are read the
 same way and left where they are.
+
+If Android closes the app while the camera is open, the photo never comes back to be deleted. So before opening the
+camera the app writes the entry's URI and file name into its private storage, and at the next start it deletes
+exactly those entries (URI and name must both match) and its own half-read copies: never anything else, never a
+photo chosen from the gallery.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import time
 import webbrowser
 from collections.abc import Callable
@@ -181,6 +188,7 @@ def start(on_link: Callable[[str], None]) -> str | None:
     if not ANDROID:
         return None
     activity = PythonActivity.mActivity  # pragma: no cover - phone only
+    clean_leftovers(_private_dir(), _cache_dir(), _delete_camera_entry)
 
     def received(intent):
         data = intent.getData() if intent is not None else None
@@ -205,18 +213,22 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         return
     try:  # pragma: no cover - phone only
         activity = PythonActivity.mActivity
+        name = f"banknoteai-{time.time_ns()}.jpg"
         values = ContentValues()
-        values.put(MediaColumns.DISPLAY_NAME, f"banknoteai-{int(time.time())}.jpg")
+        values.put(MediaColumns.DISPLAY_NAME, name)
         values.put(MediaColumns.MIME_TYPE, "image/jpeg")
         values.put(MediaColumns.RELATIVE_PATH, "Pictures/BanknoteAI")
         uri = activity.getContentResolver().insert(ImagesMedia.EXTERNAL_CONTENT_URI, values)
+        remember_camera_entry(_private_dir(), uri.toString(), name)
         intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cast("android.os.Parcelable", uri))
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        _pending[CAMERA_REQUEST] = (done, uri)
+        _pending[CAMERA_REQUEST] = (done, (uri, name))
         activity.startActivityForResult(intent, CAMERA_REQUEST)
     except Exception as error:  # pragma: no cover - no camera app, ...
         log.warning("camera failed: %s", type(error).__name__)
+        clean_leftovers(_private_dir(), _cache_dir(), _delete_camera_entry)  # the empty entry, if one was made
+        _pending.pop(CAMERA_REQUEST, None)
         done([], "The camera could not be opened.")
 
 
@@ -245,14 +257,15 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 
 def _activity_result(request: int, result: int, intent) -> None:  # pragma: no cover - phone only
     if request not in _pending:
         return
-    done, camera_uri = _pending.pop(request)
-    resolver = PythonActivity.mActivity.getContentResolver()
+    done, camera = _pending.pop(request)
     try:
         if request == CAMERA_REQUEST:
+            uri, name = camera
             try:
-                photos = [_read(camera_uri)] if result == RESULT_OK else []
+                photos = [_read(uri)] if result == RESULT_OK else []
             finally:
-                resolver.delete(camera_uri, None, None)  # not kept in the gallery
+                _delete_camera_entry(uri.toString(), name)  # not kept in the gallery
+                forget_camera_entry(_private_dir(), uri.toString())
             done(photos, None)
             return
         if result != RESULT_OK or intent is None:
@@ -272,18 +285,93 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
 
 
 def _read(uri) -> bytes:  # pragma: no cover - phone only
-    """A content:// photo copied into the app's private cache, read and deleted."""
+    """A content:// photo copied into the app's private cache, read and deleted (also when the copy fails)."""
     activity = PythonActivity.mActivity
-    path = os.path.join(activity.getCacheDir().getAbsolutePath(), f"photo-{time.time_ns()}.tmp")
-    stream = activity.getContentResolver().openInputStream(uri)
-    out = FileOutputStream(path)
+    path = os.path.join(_cache_dir(), f"photo-{time.time_ns()}.tmp")
     try:
-        FileUtils.copy(stream, out)
-    finally:
-        stream.close()
-        out.close()
-    try:
+        stream = activity.getContentResolver().openInputStream(uri)
+        try:
+            out = FileOutputStream(path)
+            try:
+                FileUtils.copy(stream, out)
+            finally:
+                out.close()
+        finally:
+            stream.close()
         with open(path, "rb") as file:
             return file.read()
     finally:
-        os.remove(path)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+# --- Leftovers of a camera photo after Android closed the app ------------------------------------------------------------
+# Plain Python (the tests check it on a computer); the phone gives the private folders and the MediaStore deletion.
+CAMERA_RECORD = "camera-entries.json"  # in the app's private files: the entries made for the camera, not yet deleted
+TEMPORARY = re.compile(r"photo-\d+\.tmp")  # _read's copies in the app's private cache
+
+
+def camera_entries(directory: str) -> list[dict]:
+    try:
+        with open(os.path.join(directory, CAMERA_RECORD), encoding="utf-8") as file:
+            entries = json.load(file)
+    except (OSError, ValueError):
+        return []
+    return [e for e in entries if isinstance(e, dict) and e.get("uri") and e.get("name")] \
+        if isinstance(entries, list) else []
+
+
+def _write_camera_entries(directory: str, entries: list[dict]) -> None:
+    path = os.path.join(directory, CAMERA_RECORD)
+    if not entries:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        json.dump(entries, file)
+    os.replace(path + ".tmp", path)
+
+
+def remember_camera_entry(directory: str, uri: str, name: str) -> None:
+    """Before the camera opens: the entry made for it, so it can still be deleted if the app is closed meanwhile."""
+    _write_camera_entries(directory, camera_entries(directory) + [{"uri": uri, "name": name}])
+
+
+def forget_camera_entry(directory: str, uri: str) -> None:
+    _write_camera_entries(directory, [e for e in camera_entries(directory) if e["uri"] != uri])
+
+
+def clean_leftovers(directory: str, cache: str, delete_entry: Callable[[str, str], None]) -> None:
+    """delete_entry(uri, name) for each recorded camera entry (kept in the record if that fails, to try again next
+    time), and the app's own half-read copies in its cache. Nothing that was not recorded or made here."""
+    left = []
+    for entry in camera_entries(directory):
+        try:
+            delete_entry(entry["uri"], entry["name"])
+        except Exception as error:
+            log.warning("removing a leftover camera photo failed: %s", type(error).__name__)
+            left.append(entry)
+    _write_camera_entries(directory, left)
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        names = []
+    for name in names:
+        if TEMPORARY.fullmatch(name):
+            try:
+                os.remove(os.path.join(cache, name))
+            except OSError:
+                pass
+
+
+def _private_dir() -> str:  # pragma: no cover - phone only
+    return PythonActivity.mActivity.getFilesDir().getAbsolutePath()
+
+
+def _cache_dir() -> str:  # pragma: no cover - phone only
+    return PythonActivity.mActivity.getCacheDir().getAbsolutePath()
+
+
+def _delete_camera_entry(uri: str, name: str) -> None:  # pragma: no cover - phone only
+    """Exactly that entry, and only while it still has the name this app gave it."""
+    PythonActivity.mActivity.getContentResolver().delete(Uri.parse(uri), f"{MediaColumns.DISPLAY_NAME} = ?", [name])

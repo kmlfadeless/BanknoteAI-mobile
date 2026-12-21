@@ -127,3 +127,32 @@ def test_the_timezone_is_kept_with_the_account(tmp_path):
     assert Storage(str(tmp_path)).timezone == "Asia/Tokyo"
     storage.timezone = None
     assert storage.timezone is None and storage.get() == "token"
+
+
+def test_after_android_closed_the_app_only_its_own_camera_entries_and_copies_are_deleted(tmp_path):
+    """The camera's gallery entry is noted before the camera opens; at the next start exactly the noted entries
+    (address and name) and the app's own half-read copies go. Nothing else: no gallery photo, no other file."""
+    pytest.importorskip("kivy")
+    import os
+
+    from banknoteai import android_bridge as bridge
+
+    files, cache = tmp_path / "files", tmp_path / "cache"
+    files.mkdir()
+    cache.mkdir()
+    bridge.remember_camera_entry(str(files), "content://media/external/images/media/41", "banknoteai-1.jpg")
+    bridge.remember_camera_entry(str(files), "content://media/external/images/media/42", "banknoteai-2.jpg")
+    bridge.forget_camera_entry(str(files), "content://media/external/images/media/42")  # read and deleted as usual
+    for name in ("photo-123.tmp", "photo-x.tmp", "IMG_0001.jpg", "account.json"):
+        (cache / name).write_bytes(b"x")
+    deleted = []
+    bridge.clean_leftovers(str(files), str(cache), lambda uri, name: deleted.append((uri, name)))
+    assert deleted == [("content://media/external/images/media/41", "banknoteai-1.jpg")]
+    assert sorted(os.listdir(cache)) == ["IMG_0001.jpg", "account.json", "photo-x.tmp"]
+    assert bridge.camera_entries(str(files)) == []
+
+    def refused(_uri, _name):
+        raise RuntimeError("not now")
+    bridge.remember_camera_entry(str(files), "content://media/external/images/media/43", "banknoteai-3.jpg")
+    bridge.clean_leftovers(str(files), str(cache), refused)  # kept, to be tried again at the next start
+    assert [e["name"] for e in bridge.camera_entries(str(files))] == ["banknoteai-3.jpg"]

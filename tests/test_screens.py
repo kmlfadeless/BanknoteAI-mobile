@@ -10,6 +10,7 @@ os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
 kivy = pytest.importorskip("kivy")
 
 from banknoteai.api import ApiError  # noqa: E402
+from banknoteai.ui.widgets import run as real_run  # noqa: E402  (the fixture replaces it with a synchronous one)
 
 PICKER = {
     "intro": "I found **2** banknotes:", "footer": "Is one of them yours?", "revision": 3, "mine_buttons": True,
@@ -385,3 +386,210 @@ def test_a_result_without_a_picture_shows_one_no_image_never_the_customers_photo
     row = pictures_row(["https://img.example/a.jpg", "https://img.example/b.jpg"], None, None)
     [only] = row.children  # front and back both failed: ONE "No image", not two
     assert isinstance(only, Picture) and not only.sources
+
+
+# --- Slow answers: a reply must reach only the chat, the opening and the account it was asked for ---------------------
+@pytest.fixture
+def later(app, monkeypatch):
+    """The calls are made at once, but their answers come only when the test delivers them, in any order (a slow
+    network). deliver(name, *args) hands over the first held answer of that call."""
+    from banknoteai.ui import chat_screen, pages, widgets
+
+    held = []
+
+    def run_later(work, done=None, failed=None):
+        before = len(app.api.calls)
+        try:
+            result, error = work(), None
+        except Exception as problem:
+            result, error = None, problem
+        call = app.api.calls[before][:2] if len(app.api.calls) > before else (None, ())
+        held.append((call, result, error, done, failed))
+
+    def deliver(name, *args):
+        entry = next(e for e in held if e[0][0] == name and e[0][1][:len(args)] == args)
+        held.remove(entry)
+        _call, result, error, done, failed = entry
+        if error is not None:
+            widgets._failed(error, failed)
+        elif done is not None:
+            done(result)
+    for module in (widgets, pages, chat_screen):
+        monkeypatch.setattr(module, "run", run_later)
+    return deliver
+
+
+def test_a_slow_answer_for_one_chat_never_shows_in_another(app, later):
+    screen = app.screens.get_screen("chat")
+    app.go("chat", chat_id="a")  # chat A: its list (and its pictures) answer late
+    app.api.view = dict(VIEW, id="b", title="Chat B", phase="describe",
+                        messages=[{"role": "assistant", "text": "Only in chat B"}])
+    app.go("chat", chat_id="b")
+    later("chat", "b")
+    later("chat", "a")  # A's answer comes after B is on the screen
+    assert screen.chat_id == "b" and screen.title.text == "Chat B"
+    assert "Only in chat B" in texts(screen) and "Red note" not in texts(screen) and not screen.pickers
+
+
+def test_a_reply_after_the_chat_was_left_is_not_drawn_and_reopening_waits_for_it(app, later):
+    from banknoteai.ui.chat_screen import Working
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    screen.input.text = "a red note"
+    screen.send()
+    asking = screen.working
+    app.go("chat", chat_id="b")  # another chat while A's answer is on its way
+    assert asking.stopped  # its progress is no longer asked about
+    later("chat", "b")
+    later("send", "a")
+    assert screen.chat_id == "b" and "OK" not in texts(screen) and not screen.waiting
+
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    screen.input.text = "a second note"
+    screen.send()
+    app.go("chats")
+    app.go("chat", chat_id="a")  # the same chat again, its answer still on its way
+    later("chat", "a")
+    assert screen.waiting and screen.composer.disabled and isinstance(screen.working, Working)
+    loads = len([c for c in app.api.calls if c[0] == "chat"])
+    later("send", "a", "a second note")
+    assert len([c for c in app.api.calls if c[0] == "chat"]) == loads + 1  # loaded again: it shows the answer
+    later("chat", "a")
+    assert not screen.waiting and screen.working is None
+
+
+def test_photos_taken_for_one_chat_are_not_offered_in_another(app):
+    import io
+
+    from kivy.clock import Clock
+    from PIL import Image
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="await_photos", messages=[])
+    app.go("chat", chat_id="a")
+    hand_back = screen.photos_for_now()  # the camera is open for chat A
+    app.go("chat", chat_id="b")
+    photo = io.BytesIO()
+    Image.new("RGB", (40, 30)).save(photo, "JPEG")
+    hand_back([photo.getvalue()], None)
+    Clock.tick()
+    assert screen.chat_id == "b" and screen.photos == []
+
+
+def test_a_button_of_a_replaced_list_loads_the_chat_again_with_the_servers_reason(app):
+    screen = app.screens.get_screen("chat")
+    app.go("chat", chat_id="c1")
+
+    def replaced(*_args):
+        raise ApiError("This list has been replaced by a newer one. Please use the latest list.", 409)
+    app.api.mark_mine = replaced
+    loads = len([c for c in app.api.calls if c[0] == "chat"])
+    press(screen, "This is mine")
+    assert len([c for c in app.api.calls if c[0] == "chat"]) == loads + 1
+    assert "replaced by a newer one" in texts(screen) and "Something went wrong" not in texts(screen)
+
+
+def test_a_message_that_could_not_be_sent_stays_in_the_text_box(app):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="c1")
+
+    def offline(*_args):
+        raise ApiError("No connection to the server. Check the internet connection and try again.")
+    app.api.send = offline
+    screen.input.text = "a red note with a bridge"
+    screen.send()
+    assert screen.input.text == "a red note with a bridge" and "No connection" in texts(screen)
+
+
+def test_an_old_accounts_late_answer_never_reaches_the_next_one(app):
+    import threading
+    import time
+
+    from kivy.clock import Clock
+
+    from banknoteai.api import SignedOut
+
+    release, shown = threading.Event(), []
+
+    def old_accounts_call():  # its token is refused only after the next account signed in
+        release.wait(5)
+        raise SignedOut("Please sign in again.", 401)
+    real_run(old_accounts_call, shown.append, shown.append)
+    app.storage.set("new-token")
+    app.signed_in()
+    release.set()
+    for _ in range(50):
+        time.sleep(.02)
+        Clock.tick()
+    assert shown == [] and app.screens.current == "chats" and app.storage.get() == "new-token"
+
+
+def test_signing_out_forgets_the_account_at_once(app):
+    from kivy.clock import Clock
+
+    from banknoteai.ui import widgets
+
+    app.storage.set("tok")
+    app.go("chat", chat_id="c1")
+    app.screens.get_screen("chat").input.text = "half typed"
+    widgets._cache["/api/chat/c1/photos/p1"] = b"the customer's photo"
+    app.go("settings")
+    press(app.screens.get_screen("settings"), "Sign out")
+    Clock.tick()
+    assert app.screens.current == "signin" and app.storage.get() is None and not widgets._cache
+    assert "Please sign in again" not in texts(app.screens.get_screen("signin"))  # signed out on purpose
+    assert ("sign_out", ("tok",), {}) in app.api.calls  # the server ends the token too
+    chat = app.screens.get_screen("chat")
+    assert "Red note" not in texts(chat) and chat.input.text == "" and not chat.drafts
+    assert "Demo dollars" not in texts(app.screens.get_screen("chats"))
+
+
+def test_the_sign_in_screen_names_the_author_the_notices_and_the_legal_pages(app):
+    from banknoteai.config import LEGAL_NOTICE_URL, PRIVACY_URL, TERMS_URL
+
+    app.go("signin")
+    screen = app.screens.get_screen("signin")
+    shown = texts(screen)
+    assert "An educational AI project by" in shown and "Kostiantyn Lozhkin" in shown
+    assert "Turing College" in shown and "can be wrong" in shown and "By signing in, you accept the" in shown
+    assert shown.index("An educational AI project") < shown.index("Take a photo")  # above the introduction
+    for label, url in (("Privacy Policy", PRIVACY_URL), ("Terms of Service", TERMS_URL),
+                       ("Legal Notice", LEGAL_NOTICE_URL)):
+        press(screen, label)
+        assert app.opened[-1] == url
+
+
+def test_please_sign_in_again_only_when_the_server_refuses_the_sign_in(app):
+    from kivy.clock import Clock
+    from kivy.core.window import Window
+    from kivy.uix.modalview import ModalView
+
+    from banknoteai.api import SignedOut
+    from banknoteai.ui import widgets
+    from banknoteai.ui.app import EXPIRED
+
+    signin = app.screens.get_screen("signin")
+
+    def refused(*_args):
+        raise SignedOut("Please sign in again.", 401, by_server=True)
+    app.api.found = refused  # an expired or revoked sign-in
+    app.go("found")
+    Clock.tick()
+    assert app.screens.current == "signin" and EXPIRED in texts(signin)
+
+    del app.api.found
+    app.storage.set("tok")
+    app.go("settings")
+
+    def remove_account():  # the server ends the sign-in; another call is refused before the answer comes
+        widgets._failed(SignedOut("Please sign in again.", 401, by_server=True), None)
+    app.api.remove_account = remove_account
+    press(app.screens.get_screen("settings"), "Remove my account")
+    press(next(w for w in Window.children if isinstance(w, ModalView)), "Remove my account")
+    Clock.tick()
+    assert app.screens.current == "signin" and EXPIRED not in texts(signin) and not app.removing_account

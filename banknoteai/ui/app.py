@@ -21,11 +21,14 @@ from banknoteai.ui.widgets import ASSETS, IconButton, Row
 
 MENU = (("chats", "Chats"), ("found", "Found"), ("photos", "My photos"), ("settings", "Settings"))
 MENU_HEIGHT = 58
+EXPIRED = "Please sign in again: your sign-in has expired or is no longer valid."
 
 
 class BanknoteApp(App):
     title = "BanknoteAI"
     icon = os.path.join(ASSETS, "icon.png")
+    session = 0  # +1 at every sign-in and sign-out: answers to an earlier session's calls are dropped (widgets.run)
+    removing_account = False  # while "Remove my account" runs: the server ends the sign-in on purpose
 
     def build(self):
         from banknoteai.ui.chat_screen import ChatScreen
@@ -86,6 +89,9 @@ class BanknoteApp(App):
     # --- Navigation ------------------------------------------------------------------------------------------------
     def go(self, name: str, **kwargs) -> None:
         screen = self.screens.get_screen(name)
+        leaving = self.screens.current_screen
+        if leaving is not None and leaving is not screen and hasattr(leaving, "leave"):
+            leaving.leave()  # the chat stops asking about its progress; its late answers are dropped
         self.screens.current = name
         signed_in = name != "signin"
         self.menu.opacity, self.menu.disabled = (1, False) if signed_in else (0, True)
@@ -124,11 +130,32 @@ class BanknoteApp(App):
 
     def signed_in(self) -> None:
         """After either sign-in (the account sheet or the browser tab): the chat list."""
+        self.new_session()
         self.storage.verifier = None
         self.load_timezone()
         self.go("chats")
 
-    def signed_out(self) -> None:
+    def signed_out(self, expired: bool = False) -> None:
+        """The token is forgotten (signing out, a removed account, a token the server refused) and nothing of the
+        account stays on the screens or in memory. expired: the server refused the sign-in, which the sign-in screen
+        then says (never after signing out or removing the account on purpose)."""
+        expired = expired and not self.removing_account
+        self.removing_account = False
+        self.new_session()
         self.storage.set(None)
         self.storage.timezone = None
-        Clock.schedule_once(lambda _dt: self.go("signin"))
+
+        def show(_dt):
+            self.go("signin")
+            if expired:
+                self.screens.get_screen("signin").show(EXPIRED)
+        Clock.schedule_once(show)
+
+    def new_session(self) -> None:
+        """Another account (or none) from now on: calls still running for the earlier one are ignored when they
+        answer, and the screens and the pictures in memory are emptied."""
+        self.session += 1
+        widgets.forget_pictures()
+        for screen in self.screens.screens:
+            if hasattr(screen, "reset"):
+                screen.reset()

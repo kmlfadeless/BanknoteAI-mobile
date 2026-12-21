@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from kivy.app import App
 from kivy.clock import mainthread
-from kivy.metrics import dp
+from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.checkbox import CheckBox
@@ -17,15 +17,39 @@ from kivy.uix.textinput import TextInput
 
 from banknoteai import __version__, android_bridge, timezones
 from banknoteai.chatlogic import delete_choices, found_tag
-from banknoteai.config import GOOGLE_WEB_CLIENT_ID, SITE_URL
+from banknoteai.config import (AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, SITE_URL,
+                               TERMS_URL)
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
 from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
-                                   beside, dialog, icon, message, run)
+                                   beside, dialog, icon, message, run, while_current)
+
+EDUCATIONAL = ("BanknoteAI is a free, non-commercial, experimental project, developed as part of the AI Engineering "
+               "programme at Turing College. You are talking to an artificial intelligence: its answers and "
+               "identifications can be wrong, so check them before you rely on them.")
 
 
 def _app():
     return App.get_running_app()
+
+
+def byline(size: float = 13) -> Text:
+    """"An educational AI project by Kostiantyn Lozhkin", the name linked to the author's site (as on the website)."""
+    links: list[str] = []
+    return Text(markup_text=f"An educational AI project by {link(AUTHOR, AUTHOR_URL, links)}", links=links,
+                size=size, color=MUTED, halign="center")
+
+
+def legal_links() -> Row:
+    """The Privacy Policy, the Terms of Service and the Legal Notice as buttons (big enough to tap), opened in a tab
+    inside the app."""
+    row = Row(height=44, spacing=6)
+    for label, url in (("Privacy Policy", PRIVACY_URL), ("Terms of Service", TERMS_URL),
+                       ("Legal Notice", LEGAL_NOTICE_URL)):
+        button = AppButton(label, lambda u=url: android_bridge.open_url(u), kind="secondary", height=44)
+        button.font_size = sp(13)
+        row.add_widget(button)
+    return row
 
 
 def when(value: str | None) -> str:
@@ -48,15 +72,27 @@ class Page(Screen):
         self.head.add_widget(self.head_title)
         layout.add_widget(self.head)
         self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
-        self.body = Column(spacing=10, padding=(0, 0, 0, 16))
+        self.body = Column(spacing=10, padding=(0, 0, 6, 16))  # 6 on the right: clear of the scroll bar
         self.scroll.add_widget(self.body)
         layout.add_widget(self.scroll)
         self.add_widget(layout)
+        self.generation = 0  # each opening: an older, slower answer never replaces a newer one
 
     def open(self, **_kwargs):
         pass
 
+    def load(self, work, show) -> None:
+        """"Loading…", then show(work()) or the failure with Try again, for this opening of the page only."""
+        self.loading()
+        run(work, while_current(self, show), while_current(self, self.failed))
+
+    def reset(self) -> None:
+        """Signed out or another account: nothing of the earlier one stays on the page."""
+        self.generation += 1
+        self.body.clear_widgets()
+
     def loading(self, text: str = "Loading…") -> None:
+        self.generation += 1
         self.body.clear_widgets()
         self.body.add_widget(Text(text, color=MUTED))
 
@@ -76,13 +112,16 @@ class SignInScreen(Page):
         self.paste = None
 
     def open(self, **_kwargs):
+        """As the website's home page: who made it and why, that it is AI, then the sign-in with what it accepts."""
         self.body.clear_widgets()
-        emblem = Image(source=_app().asset("emblem.png"), size_hint_y=None, height=dp(96))
+        emblem = Image(source=_app().asset("emblem.png"), size_hint_y=None, height=dp(72))
         self.body.add_widget(emblem)
-        self.body.add_widget(Text("Find your banknote or coin", size=20, bold=True, halign="center"))
-        self.body.add_widget(Text("Describe it, take a photo, or choose one from your gallery. The assistant searches "
-                                  "the catalog and museum records and shows you the closest matches.",
-                                  color=MUTED, halign="center"))
+        self.body.add_widget(Text("What is this banknote?", size=20, bold=True, halign="center"))
+        self.body.add_widget(byline())
+        self.body.add_widget(Text(EDUCATIONAL, size=13, color=MUTED, halign="center"))
+        self.body.add_widget(Text("Take a photo of a banknote or a coin, choose one from your gallery, or describe it "
+                                  "in your own words. The assistant finds it in the catalog, with its pictures, "
+                                  "details and museum records.", halign="center"))
         self.body.add_widget(AppButton("Sign in with Google", self.sign_in))
         if android_bridge.google_sign_in_available():
             self.body.add_widget(Text("Choose one of the Google accounts on this phone.", size=13, color=MUTED,
@@ -99,13 +138,20 @@ class SignInScreen(Page):
             self.body.add_widget(self.paste)
             self.body.add_widget(AppButton("Continue", lambda: _app().received_link(self.paste.text),
                                            kind="secondary"))
-        self.body.add_widget(self.status)
         links: list[str] = []
-        legal = f"{link('Privacy', SITE_URL + '/privacy', links)}  ·  {link('Terms', SITE_URL + '/terms', links)}"
-        self.body.add_widget(Text(markup_text=legal, links=links, size=13, halign="center"))
+        self.body.add_widget(Text(markup_text=f"By signing in, you accept the "
+                                              f"{link('Terms of Service', TERMS_URL, links)}. How your data is handled "
+                                              f"is explained in the {link('Privacy Policy', PRIVACY_URL, links)}.",
+                                  links=links, size=13, halign="center"))
+        self.body.add_widget(self.status)
+        self.body.add_widget(legal_links())
 
     def show(self, text: str) -> None:
         self.status.text = escape(text)
+
+    def reset(self) -> None:
+        super().reset()
+        self.status.text = ""  # no "Signing in…" left from the last sign-in
 
     def sign_in(self) -> None:
         """The phone's Google account sheet (one tap); the browser tab where the phone has none."""
@@ -151,8 +197,7 @@ class ChatsScreen(Page):
         self.head.add_widget(IconButton("add", "New chat", self.new_chat, kind="primary", width=76, height=52))
 
     def open(self, **_kwargs):
-        self.loading()
-        run(_app().api.chats, self.show, self.failed)
+        self.load(_app().api.chats, self.show)
 
     def show(self, chats: list[dict]) -> None:
         self.body.clear_widgets()
@@ -170,8 +215,25 @@ class ChatsScreen(Page):
                                                     kind="danger_soft", width=60, height=50)))
             self.body.add_widget(row)
 
+    creating = False  # a second tap while the first new chat is being made makes no second chat
+
     def new_chat(self) -> None:
-        run(_app().api.new_chat, lambda chat_id: _app().go("chat", chat_id=chat_id))
+        if self.creating:
+            return
+        self.creating = True
+
+        def made(chat_id):
+            self.creating = False
+            _app().go("chat", chat_id=chat_id)
+
+        def failed(error):
+            self.creating = False
+            message(str(error))
+        run(_app().api.new_chat, made, failed)
+
+    def reset(self) -> None:
+        super().reset()
+        self.creating = False
 
     def delete(self, chat: dict) -> None:
         def chosen(value):
@@ -187,8 +249,7 @@ class FoundScreen(Page):
     title = "Found"
 
     def open(self, **_kwargs):
-        self.loading()
-        run(_app().api.found, self.show, self.failed)
+        self.load(_app().api.found, self.show)
 
     def show(self, entries: list[dict]) -> None:
         self.body.clear_widgets()
@@ -275,8 +336,7 @@ class PhotosScreen(Page):
     title = "My photos"
 
     def open(self, **_kwargs):
-        self.loading()
-        run(_app().api.photos, self.show, self.failed)
+        self.load(_app().api.photos, self.show)
 
     def show(self, photos: list[dict]) -> None:
         self.body.clear_widgets()
@@ -309,14 +369,15 @@ class SettingsScreen(Page):
     title = "Settings"
 
     def open(self, **_kwargs):
-        self.loading()
-        run(_app().api.settings, self.show, self.failed)
+        self.load(_app().api.settings, self.show)
 
     def show(self, settings: dict) -> None:
         self.body.clear_widgets()
         links: list[str] = []
-        made = f"BanknoteAI {__version__}  ·  Made by {link('Kostiantyn Lozhkin', 'https://lozhkin.dev', links)}"
+        made = f"BanknoteAI {__version__}  ·  An educational AI project by {link(AUTHOR, AUTHOR_URL, links)}"
         self.body.add_widget(Text(markup_text=made, links=links, size=13, color=MUTED))
+        self.body.add_widget(Text("The answers are written by AI and can be wrong: check them before you rely on "
+                                  "them.", size=13, color=MUTED))
         self.body.add_widget(Text("A change of AI model applies from your next message.", color=MUTED))
         models = settings.get("models") or {}
         card = Card()
@@ -359,9 +420,9 @@ class SettingsScreen(Page):
         card.add_widget(AppButton("Sign out", self.sign_out, kind="secondary"))
         self.body.add_widget(card)
         links: list[str] = []
-        about = "  ·  ".join(link(label, SITE_URL + path, links) for label, path in
-                             (("How the search works", "/help"), ("Privacy", "/privacy"), ("Terms", "/terms")))
-        self.body.add_widget(Text(markup_text=about, links=links, halign="center"))
+        self.body.add_widget(Text(markup_text=link("How the search works", SITE_URL + "/help", links), links=links,
+                                  halign="center"))
+        self.body.add_widget(legal_links())
 
     @staticmethod
     def option(label: str, active: bool, changed, group: str | None = None) -> BoxLayout:
@@ -426,15 +487,29 @@ class SettingsScreen(Page):
         dialog("Clear all data in the account?", "All your chats, your Found list, your saved photos, your usage "
                "records and your settings are deleted for good. Your account stays.",
                [("cancel", "Cancel"), ("clear", "Clear all data")],
-               lambda _v: run(_app().api.clear_account, lambda _r: (message("All data in your account was cleared.",
-                                                                            title="Done"), self.open())),
-               danger=("clear",))
+               lambda _v: run(_app().api.clear_account, self.cleared), danger=("clear",))
+
+    def cleared(self, _result) -> None:
+        """The account's data is gone: nothing of it stays on the screens or in memory (the sign-in stays)."""
+        _app().new_session()
+        message("All data in your account was cleared.", title="Done")
+        self.open()
 
     def remove(self) -> None:
+        def chosen(_value):
+            _app().removing_account = True  # the server ends this sign-in: no "Please sign in again" for that
+
+            def failed(error):
+                _app().removing_account = False
+                message(str(error))
+            run(_app().api.remove_account, lambda _r: _app().signed_out(), failed)
         dialog("Remove your account?", "Your account and all its data are deleted for good, and you are signed out.",
-               [("cancel", "Cancel"), ("remove", "Remove my account")],
-               lambda _v: run(_app().api.remove_account, lambda _r: _app().signed_out()), danger=("remove",))
+               [("cancel", "Cancel"), ("remove", "Remove my account")], chosen, danger=("remove",))
 
     def sign_out(self) -> None:
-        run(_app().api.sign_out, lambda _r: _app().signed_out())
+        """Signed out on the phone at once (nothing of the account stays on the screen while the server is asked),
+        then the token is ended on the server too."""
+        token = _app().storage.get()
+        _app().signed_out()
+        run(lambda: _app().api.sign_out(token))
 

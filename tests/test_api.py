@@ -89,15 +89,30 @@ def test_calls_carry_the_token_and_never_follow_a_redirect():
 @pytest.mark.parametrize("answer", [Response(401, {"error": "Please sign in again."}), Response(302)])
 def test_a_refused_token_is_forgotten(answer):
     client, tokens = api(answer)
+    with pytest.raises(SignedOut) as refused:
+        client.found()
+    assert tokens.token is None and refused.value.by_server
+
+
+def test_a_late_refusal_of_an_old_token_keeps_the_new_sign_in():
+    """A request of the old account is refused after another sign-in replaced its token: the new one stays."""
+    client, tokens = api(Response(401, {"error": "Please sign in again."}), token="old")
+    send = client.http.request
+
+    def answered_after_a_new_sign_in(*args, **kwargs):
+        tokens.set("new")
+        return send(*args, **kwargs)
+    client.http.request = answered_after_a_new_sign_in
     with pytest.raises(SignedOut):
         client.found()
-    assert tokens.token is None
+    assert client.http.sent[0][2]["headers"] == {"Authorization": "Bearer old"} and tokens.token == "new"
 
 
 def test_without_a_token_nothing_is_sent():
     client, _ = api(token=None)
-    with pytest.raises(SignedOut):
+    with pytest.raises(SignedOut) as missing:
         client.settings()
+    assert not missing.value.by_server
     assert client.http.sent == []
 
 
@@ -105,6 +120,7 @@ def test_without_a_token_nothing_is_sent():
     (Response(409, {"error": "Please choose with the buttons first."}), "Please choose with the buttons first."),
     (Response(500, None), "The server ran into a problem. Please try again in a moment."),
     (Response(404, None), "This was not found. It may have been deleted."),
+    (Response(429, None, content_type="text/html"), "Too many requests at once. Please wait a moment and try again."),
     (requests.Timeout(), "The server took too long to answer. Please try again."),
     (requests.ConnectionError(), "No connection to the server. Check the internet connection and try again."),
 ])
@@ -142,7 +158,11 @@ def test_own_pictures_need_the_token_public_ones_do_not():
 def test_signing_out_and_removing_the_account_forget_the_token():
     client, tokens = api(Response(data={"ok": True}))
     client.sign_out()
-    assert tokens.token is None
+    assert tokens.token is None and client.http.sent[0][2]["headers"] == {"Authorization": "Bearer tok"}
+    client, tokens = api(Response(data={"ok": True}), token=None)
+    client.sign_out("tok")  # forgotten on the phone first: the server still ends the token it is given
+    assert client.http.sent[0][1].endswith("/api/app/logout")
+    assert client.http.sent[0][2]["headers"] == {"Authorization": "Bearer tok"}
     client, tokens = api(requests.ConnectionError())
     client.sign_out()  # offline: signed out here anyway
     assert tokens.token is None
