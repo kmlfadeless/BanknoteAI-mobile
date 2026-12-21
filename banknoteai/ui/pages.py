@@ -409,15 +409,16 @@ class SettingsScreen(Page):
         card.add_widget(AppButton(f"{icon('timezone', 20)}  {zone.replace('_', ' ')}", self.choose_timezone,
                                   kind="secondary", markup=True))
         self.body.add_widget(card)
-        countries = settings.get("offers_countries") or []
+        countries = settings.get("countries") or []
         if countries:
-            code = settings.get("offers_country") or "DE"
+            code = settings.get("country") or "DE"
             name = next((c["name"] for c in countries if c["code"] == code), code)
             card = Card()
-            card.add_widget(Text("Country for shop offers", size=18, bold=True))
-            card.add_widget(Text("When you tick \"I want to buy one\" at the start of a chat, I look for shops in "
-                                 "this country (only the item's name and the country are searched; nothing about "
-                                 "you).", size=13, color=MUTED))
+            card.add_widget(Text("Your country", size=18, bold=True))
+            card.add_widget(Text("Shop offers (\"Where to buy\") are searched in this country, in the app and on the "
+                                 "website. Only the item's value, currency, issuer, years and this country are "
+                                 "searched; nothing about you. Your device's location is never used.", size=13,
+                                 color=MUTED))
             card.add_widget(AppButton(name, lambda: self.choose_country(countries, code), kind="secondary"))
             self.body.add_widget(card)
         card = Card()
@@ -460,7 +461,7 @@ class SettingsScreen(Page):
         card = Card(padding=14, spacing=8)
         card.size_hint_y = 1
         card.unbind(minimum_height=card.setter("height"))
-        card.add_widget(Text("Country for shop offers", size=18, bold=True))
+        card.add_widget(Text("Your country", size=18, bold=True))
         scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
         results = Column(spacing=4)
         scroll.add_widget(results)
@@ -469,7 +470,7 @@ class SettingsScreen(Page):
 
         def chosen(code: str) -> None:
             view.dismiss()
-            run(lambda: _app().api.set_offers_country(code), lambda _v: self.open(), lambda e: message(str(e)))
+            run(lambda: _app().api.set_country(code), lambda _v: self.open(), lambda e: message(str(e)))
 
         for country in countries:
             results.add_widget(AppButton(country["name"], lambda c=country["code"]: chosen(c),

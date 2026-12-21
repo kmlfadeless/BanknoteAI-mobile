@@ -70,8 +70,11 @@ def facts(item: dict) -> str:
 
 
 def mine_text(picker: dict, number: int, kind: str | None) -> tuple[str, bool]:
-    """The customer's line for "This is mine" (or "Save to Found" in a thematic list), and whether it is saving."""
-    saving = (picker.get("mine_label") or "This is mine") != "This is mine"
+    """The customer's line for "Confirm match" (or "Save to Found" in a thematic list), and whether it is saving.
+    The server says which (`saving`); an older server: any label other than the confirmation's."""
+    saving = picker.get("saving")
+    if saving is None:
+        saving = (picker.get("mine_label") or "Confirm match") not in ("Confirm match", "This is mine")
     text = f"Save number {number} to Found" if saving else f"Number {number} is my {kind or 'item'}"
     return text, saving
 

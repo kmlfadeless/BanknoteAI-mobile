@@ -155,12 +155,12 @@ def test_a_chat_shows_its_messages_lists_and_buttons(app):
     screen = app.screens.get_screen("chat")
     shown = texts(screen)
     assert "Red note" in shown and "10 Dollars" in shown and "Smithsonian" in shown and "Old" in shown
-    assert buttons(screen, "This is mine") and buttons(screen, "Check in catalog") and buttons(screen, "One more")
+    assert buttons(screen, "Confirm match") and buttons(screen, "Check in catalog") and buttons(screen, "One more")
     assert ("pictures", ("c1", 3), {}) in app.api.calls  # Commons pictures asked after the list is shown
-    press(screen, "This is mine")
+    press(screen, "Confirm match")
     assert ("mark_mine", ("c1", 1, 3), {}) in app.api.calls
     assert "Number 1 is my banknote" in texts(screen) and "OK" in texts(screen) and "1 AI call" in texts(screen)
-    assert not buttons(screen, "This is mine")  # the list is locked: the chat moved on
+    assert not buttons(screen, "Confirm match")  # the list is locked: the chat moved on
     assert screen.title.text == "New title" and buttons(screen, "By photo")
 
 
@@ -488,7 +488,7 @@ def test_a_button_of_a_replaced_list_loads_the_chat_again_with_the_servers_reaso
         raise ApiError("This list has been replaced by a newer one. Please use the latest list.", 409)
     app.api.mark_mine = replaced
     loads = len([c for c in app.api.calls if c[0] == "chat"])
-    press(screen, "This is mine")
+    press(screen, "Confirm match")
     assert len([c for c in app.api.calls if c[0] == "chat"]) == loads + 1
     assert "replaced by a newer one" in texts(screen) and "Something went wrong" not in texts(screen)
 
@@ -611,10 +611,11 @@ def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
     assert app.opened[-1] == "https://en.numista.com/100"
 
 
-def test_one_result_offers_this_is_not_mine_and_the_card_then_says_not_yours(app):
+def test_one_result_offers_confirm_match_and_not_this_one_and_the_card_then_says_not_yours(app):
     from banknoteai.ui.chat_screen import ItemCard
 
-    one = {**PICKER, "mine_buttons": False, "not_mine_button": True, "not_mine_label": "This is not mine",
+    one = {**PICKER, "mine_buttons": True, "mine_label": "Confirm match", "not_mine_button": True,
+           "not_mine_label": "Not this one",
            "items": PICKER["items"][:1]}
     app.api.view = {**VIEW, "messages": [*VIEW["messages"][:-1], {"role": "assistant", "text": "", "picker": one}]}
     reply = {"messages": [{"role": "assistant", "text": "Noted: it is not yours."}], "phase": "results",
@@ -624,11 +625,11 @@ def test_one_result_offers_this_is_not_mine_and_the_card_then_says_not_yours(app
     app.go("chat", chat_id="c1")
     screen = app.screens.get_screen("chat")
     [card] = [w for w in screen.walk() if isinstance(w, ItemCard)]
-    assert buttons(card, "This is not mine") and not buttons(card, "This is mine")
-    press(card, "This is not mine")
+    assert buttons(card, "Not this one") and buttons(card, "Confirm match")
+    press(card, "Not this one")
     assert app.api.calls[-1][0] == "not_mine" and app.api.calls[-1][1][1:] == (1, 3)
     assert "This is not my banknote" in texts(screen)
-    assert card.not_mine and "Not yours" in card.about.text and not buttons(card, "This is not mine")
+    assert card.not_mine and "Not yours" in card.about.text and not buttons(card, "Not this one")
     assert buttons(card, "More details") and buttons(card, "Open on Numista")
 
 
@@ -640,7 +641,7 @@ def test_a_chat_loaded_again_shows_the_rejected_only_result_as_not_yours(app):
                     "messages": [*VIEW["messages"][:-1], {"role": "assistant", "text": "", "picker": one}]}
     app.go("chat", chat_id="c1")
     [card] = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
-    assert card.not_mine and not buttons(card, "This is not mine")
+    assert card.not_mine and not buttons(card, "Not this one")
 
 
 def test_the_start_choices_go_with_banknote_or_coin(app):
@@ -657,29 +658,33 @@ def test_the_start_choices_go_with_banknote_or_coin(app):
     assert ("choose_kind", ("c1", "banknote", {"history": False, "buy": True}), {}) in app.api.calls
 
 
-def test_a_new_list_opens_what_the_customer_chose_and_where_to_buy_shows_shops(app):
+def test_what_the_assistant_wrote_and_found_is_shown_and_more_details_stay_closed(app):
     from banknoteai.ui.chat_screen import Details, ItemCard
 
-    picker = {**PICKER, "items": [{**PICKER["items"][0], "buyable": True}, PICKER["items"][1]]}
+    picker = {**PICKER, "items": [{**PICKER["items"][0], "buyable": True, "history_available": True},
+                                  PICKER["items"][1]]}
+    goals = {"history": {"1": {"intro": "Issued after the reform."}}, "offers": {"1": {
+        "country": "Czechia", "provider": "tavily", "outcome": "success", "offers": [
+            {"title": "10 Dollars UNC", "url": "https://shop.example.cz/10", "site": "shop.example.cz",
+             "price": "450 Kč", "completed": False}]}}}
     reply = {"messages": [{"role": "assistant", "text": "", "picker": picker}], "phase": "results",
              "kind": "banknote", "found_count": 0, "mine": [], "more_search": False,
-             "wants": {"history": True, "buy": True}}
-    shops = {"country": "Germany", "source": "tavily", "offers": [
-        {"title": "10 Dollars UNC", "url": "https://shop.example.de/10", "site": "shop.example.de",
-         "price": "12,50 €"}]}
+             "wants": {"history": True, "buy": True}, "goals": goals}
     answers = app.api.answers
-    app.api.answers = lambda name: reply if name == "send" else shops if name == "offers" else answers(name)
+    app.api.answers = lambda name: reply if name == "send" else answers(name)
     app.api.view = dict(VIEW, phase="describe", messages=[])
     app.go("chat", chat_id="c1")
     screen = app.screens.get_screen("chat")
     screen.input.text = "red ten"
     screen.send()
     first, second = [w for w in screen.walk() if isinstance(w, ItemCard)]
-    assert ("details", ("c1", 1, 3), {}) in app.api.calls  # More details opened by itself
-    assert next(w for w in first.actions if isinstance(w, Details)).open
-    assert ("offers", ("c1", 1, 3), {}) in app.api.calls and "Where to buy, in Germany" in texts(first)
-    assert "12,50 €" in texts(first) and not buttons(first, "Where to buy")
-    assert not buttons(second, "Where to buy")  # not buyable: no name of our own for it
+    assert not any(c[0] == "details" for c in app.api.calls)  # More details only on the customer's tap
+    assert not next(w for w in first.actions if isinstance(w, Details)).open
+    assert "Issued after the reform." in texts(first.history_box) and "450 Kč" in texts(first.offers)
+    assert not any(c[0] in ("offers", "where_to_buy", "item_history") for c in app.api.calls)  # nothing asked again
+    assert buttons(first, "History") and buttons(first, "Where to buy") and not buttons(second, "Where to buy")
+    press(first, "Where to buy")
+    assert app.api.calls[-1] == ("where_to_buy", ("c1", 1, 3), {})
 
 
 def test_results_held_behind_a_question_can_be_shown_now(app):
@@ -696,15 +701,15 @@ def test_results_held_behind_a_question_can_be_shown_now(app):
     assert app.api.calls[-1] == ("show_held", ("c1",), {})
 
 
-def test_the_country_for_shop_offers_is_a_setting(app):
+def test_the_profile_country_is_a_setting(app):
     answers = app.api.answers
-    app.api.answers = lambda name: {**answers(name), "offers_country": "DE", "offers_countries": [
+    app.api.answers = lambda name: {**answers(name), "country": "DE", "countries": [
         {"code": "AT", "name": "Austria"}, {"code": "DE", "name": "Germany"}]} if name == "settings" \
-        else "AT" if name == "set_offers_country" else answers(name)
+        else "AT" if name == "set_country" else answers(name)
     app.go("settings")
     page = app.screens.get_screen("settings")
     press(page, "Germany")
     from kivy.base import EventLoop
     modal = EventLoop.window.children[0]
     press(modal, "Austria")
-    assert ("set_offers_country", ("AT",), {}) in app.api.calls
+    assert ("set_country", ("AT",), {}) in app.api.calls

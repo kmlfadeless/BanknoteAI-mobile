@@ -36,6 +36,7 @@ GREEN = hex_color("#1d4a37")
 GREEN_MID = hex_color("#2c6650")
 GREEN_SOFT = hex_color("#e3eee6")
 GOLD_PALE = hex_color("#f6eed6")
+HISTORY_TINT = hex_color("#f6f1e4")  # the assistant's history texts: apart from the catalog's details
 DANGER = hex_color("#9f2f27")
 DANGER_SOFT = hex_color("#fbe9e6")
 

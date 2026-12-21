@@ -161,10 +161,13 @@ class Api:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
                           timeout=60)
 
-    def offers(self, chat_id: str, number: int, revision) -> dict:
-        """Where to buy a listed item: shop pages in the customer's country (only after "I want to buy one")."""
-        return self._send("POST", f"/api/chat/{chat_id}/offers", json={"number": number, "revision": revision},
-                          timeout=60)
+    def item_history(self, chat_id: str, number: int, revision) -> dict:
+        """"History" under a result: the assistant decides how to answer (a chat turn)."""
+        return self._turn(chat_id, "history", {"number": number, "revision": revision})
+
+    def where_to_buy(self, chat_id: str, number: int, revision) -> dict:
+        """"Where to buy" under a result: the assistant searches shops in the profile country (a chat turn)."""
+        return self._turn(chat_id, "offers", {"number": number, "revision": revision})
 
     def figures(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/figures", json={"number": number, "revision": revision},
@@ -193,8 +196,9 @@ class Api:
     def set_timezone(self, zone: str) -> str:
         return self._send("POST", "/api/settings/timezone", json={"timezone": zone})["timezone"]
 
-    def set_offers_country(self, code: str) -> str:
-        return self._send("POST", "/api/settings/offers-country", json={"offers_country": code})["offers_country"]
+    def set_country(self, code: str) -> str:
+        """The profile country (shared with the website): where shop offers are searched."""
+        return self._send("POST", "/api/settings/country", json={"country": code})["country"]
 
     def clear_account(self) -> None:
         self._send("POST", "/api/account/clear", json={"confirm": "clear"})

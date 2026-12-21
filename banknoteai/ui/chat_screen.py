@@ -25,7 +25,8 @@ from banknoteai.chatlogic import (KINDS, PERIODS, active_picker, controls, delet
 from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import escape, link, to_markup
 from banknoteai.photos import PhotoProblem, prepare
-from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, INK, MUTED, AppButton, Card,
+from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, HISTORY_TINT, INK, MUTED,
+                                   AppButton, Card,
                                    Column, IconButton, Picture, Row, Text, dialog, message, numista_button,
                                    picture_from_bytes, run, while_current)
 
@@ -194,27 +195,32 @@ class ItemCard(Card):
         if numista is not None:
             self.add_widget(numista)
         self.actions = []
-        self.buy = None
-        self.offers = None  # the shop offers, once asked
+        self.history_box = None  # the short history the assistant wrote for this result
+        self.offers = None  # the shop offers the assistant found for this result
         self.render()
         if active:
             details = Details(screen, self.number, picker.get("revision"))
             self.add_widget(details)
             self.actions.append(details)
+            answers = Row(height=44)  # the answer to this result: green Confirm match, then Not this one
             if picker.get("mine_buttons"):
-                label = picker.get("mine_label") or "This is mine"
-                button = AppButton(label, self.choose, kind="confirm", height=40)
-                self.add_widget(button)
-                self.actions.append(button)
-            if picker.get("not_mine_button"):  # the only result: nothing to choose, it can be rejected
-                button = AppButton(picker.get("not_mine_label") or "This is not mine", self.reject, kind="secondary",
-                                   height=40)
-                self.add_widget(button)
-                self.actions.append(button)
-            if screen.wants.get("buy") and item.get("buyable"):  # the customer wants to buy one
-                self.buy = AppButton("Where to buy", self.where_to_buy, kind="secondary", height=40)
-                self.add_widget(self.buy)
-                self.actions.append(self.buy)
+                answers.add_widget(AppButton(picker.get("mine_label") or "Confirm match", self.choose, kind="confirm",
+                                             height=44))
+            if picker.get("not_mine_button"):  # the only result: saved as the answer, it can be rejected
+                answers.add_widget(AppButton(picker.get("not_mine_label") or "Not this one", self.reject,
+                                             kind="secondary", height=44))
+            if answers.children:
+                self.add_widget(answers)
+                self.actions.append(answers)
+            saving = mine_text(picker, self.number, None)[1]
+            goals = Row(height=40)  # the customer's requests to the assistant (history, shops): quieter buttons
+            if item.get("history_available") and not saving:
+                goals.add_widget(AppButton("History", lambda: self.ask("history"), kind="choice", height=40))
+            if item.get("buyable") and not saving:
+                goals.add_widget(AppButton("Where to buy", lambda: self.ask("buy"), kind="choice", height=40))
+            if goals.children:
+                self.add_widget(goals)
+                self.actions.append(goals)
             if item.get("checkable"):
                 button = AppButton("Check in catalog", lambda: screen.post(
                     lambda chat_id: _api().verify(chat_id, self.number, picker.get("revision")),
@@ -254,44 +260,50 @@ class ItemCard(Card):
                          f"This is not my {self.screen.kind or 'item'}",
                          done=lambda: self.screen.mark_not_mine([self.number]), list_action=True)
 
-    def where_to_buy(self):
-        """Shop pages in the customer's country (a web search for our own name of the item; nothing saved)."""
-        if self.buy is not None:
-            self.remove_widget(self.buy)
-            self.actions.remove(self.buy)
-            self.buy = None
-        if self.offers is not None:
-            return
-        self.offers = Column(spacing=4)
-        self.offers.add_widget(Text("Looking for shops…", color=MUTED))
-        self.add_widget(self.offers)
-        chat_id, number, revision = self.screen.chat_id, self.number, self.picker.get("revision")
-        self.screen.call(lambda: _api().offers(chat_id, number, revision), self.show_offers,
-                         lambda error: self.offers_failed(error))
+    def ask(self, goal: str):
+        """History or Where to buy: the request goes to the assistant (a chat turn); it decides how to answer."""
+        revision = self.picker.get("revision")
+        if goal == "history":
+            self.screen.post(lambda chat_id: _api().item_history(chat_id, self.number, revision),
+                             f"Tell me the history of number {self.number}")
+        else:
+            self.screen.post(lambda chat_id: _api().where_to_buy(chat_id, self.number, revision),
+                             f"Where can I buy number {self.number}?")
 
-    def show_offers(self, data: dict):
-        self.offers.clear_widgets()
-        country = data.get("country") or ""
-        self.offers.add_widget(Text(f"Where to buy, in {country}", bold=True))
-        found = data.get("offers") or []
-        if not found:
-            self.offers.add_widget(Text(f"I found no shop pages for it in {country}." if data.get("source")
-                                        else "The shop search is not available right now. Please try again later.",
-                                        color=MUTED))
+    def show_history(self, intro: str):
+        """The short history the assistant wrote: apart from the catalog's details (its own tinted box)."""
+        if self.history_box is not None:
             return
+        self.history_box = Card(background=HISTORY_TINT, padding=8, spacing=2)
+        self.history_box.add_widget(Text("History", bold=True, size=14))
+        self.history_box.add_widget(Text(intro))
+        self.add_widget(self.history_box)
+
+    def show_offers(self, shop: dict):
+        """Shop pages from a web search (untrusted pages, opened in the browser); prices as the pages wrote them."""
+        if self.offers is not None:
+            self.remove_widget(self.offers)
+        self.offers = Column(spacing=4)
+        country = shop.get("country") or ""
+        self.offers.add_widget(Text(f"Where to buy, in {country}", bold=True))
+        found = shop.get("offers") or []
+        if not found:
+            self.offers.add_widget(Text(f"I found no shop pages for it in {country}."
+                                        if shop.get("outcome") == "no_relevant_results"
+                                        else "The shop search did not work this time. You can try again later.",
+                                        color=MUTED))
         for offer in found:
             links: list[str] = []
-            line = link(offer.get("title") or offer.get("site") or "", offer["url"], links)
+            line = link(offer.get("title") or offer.get("site") or "", offer.get("url"), links)
             line += f"\n[size=13sp]{escape(offer.get('site') or '')}" + (
-                f"  [b]{escape(offer['price'])}[/b]" if offer.get("price") else "") + "[/size]"
+                f"  [b]{escape(offer['price'])}[/b]" if offer.get("price") else "") + (
+                "  [i]completed auction[/i]" if offer.get("completed") else "") + "[/size]"
             self.offers.add_widget(Text(markup_text=line, links=links))
-        self.offers.add_widget(Text("Found by a web search for this item's name. Prices are as the pages showed them: "
-                                    "check the item, its condition and the price on the shop's site. These shops are "
-                                    "not checked by us.", size=12, color=MUTED))
-
-    def offers_failed(self, error: Exception):
-        self.offers.clear_widgets()
-        self.offers.add_widget(Text(f"Could not look for shops: {error}", color=MUTED))
+        if found:
+            self.offers.add_widget(Text("Found by a web search. Prices and availability may change: check the exact "
+                                        "issue, its condition and the shipping costs on the shop's site. These shops "
+                                        "are not checked by us.", size=12, color=MUTED))
+        self.add_widget(self.offers)
 
     def lock(self):
         for widget in self.actions:
@@ -543,6 +555,7 @@ class ChatScreen(Screen):
             self.pickers[-1].mark_not_mine(view.get("not_mine") or [])
         if view.get("held") and self.messages.children:
             self.show_held_button(self.messages.children[0])
+        self.apply_goals(view.get("goals"))
         self.show_phase(view.get("phase"))
         if notice:
             self.messages.add_widget(self.bubble("assistant", notice, error=True))
@@ -563,6 +576,8 @@ class ChatScreen(Screen):
             widget = cards_view(message["card"])
         else:
             widget = self.bubble(message.get("role", "assistant"), message.get("text") or "")
+            if message.get("history"):  # the assistant's history text: apart from the catalog details
+                widget.background = HISTORY_TINT
             if message.get("photos"):
                 widget.add_widget(own_photos_row(message["photos"]))
         self.messages.add_widget(widget)
@@ -666,18 +681,18 @@ class ChatScreen(Screen):
             lambda chat_id: _api().show_held(chat_id), "Show the results now")), kind="secondary", height=40)
         after.add_widget(button)
 
-    def open_chosen(self, picker: PickerView) -> None:
-        """A new list in a chat started with "Tell me about its history" or "I want to buy one": the first result's
-        More details opens, and where to buy it is shown, without a tap."""
-        if not picker.cards:
+    def apply_goals(self, goals: dict | None) -> None:
+        """What the assistant wrote or found for the latest list (kept with the chat on the server: a reload shows
+        it without asking again): a short history and shop offers on the cards."""
+        if not goals or not self.pickers:
             return
-        first = picker.cards[0]
-        if self.wants.get("history"):
-            details = next((w for w in first.actions if isinstance(w, Details)), None)
-            if details is not None and not details.open:
-                details.flip()
-        if self.wants.get("buy") and first.buy is not None:
-            first.where_to_buy()
+        for card in self.pickers[-1].cards:
+            history = (goals.get("history") or {}).get(str(card.number)) or {}
+            if history.get("intro"):
+                card.show_history(history["intro"])
+            shop = (goals.get("offers") or {}).get(str(card.number))
+            if shop:
+                card.show_offers(shop)
 
     def by_description(self):
         if self.phase == "describe":  # before the first description: just the text box
@@ -864,9 +879,7 @@ class ChatScreen(Screen):
             self.found_count = data.get("found_count", self.found_count)
             if data.get("chat_title"):
                 self.title.text = escape(data["chat_title"])
-            for widget in added:
-                if isinstance(widget, PickerView):
-                    self.open_chosen(widget)
+            self.apply_goals(data.get("goals"))
             self.show_phase(data.get("phase"))
             if added:
                 Clock.schedule_once(lambda _dt: self.scroll.scroll_to(added[0], padding=dp(8), animate=False), 0.15)
