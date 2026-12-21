@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kivy.app import App
-from kivy.clock import mainthread
+from kivy.clock import Clock, mainthread
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
@@ -16,13 +16,12 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
 from banknoteai import __version__, android_bridge, timezones
-from banknoteai.chatlogic import delete_choices, found_tag
-from banknoteai.config import (AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, SITE_URL,
-                               TERMS_URL)
+from banknoteai.chatlogic import delete_choices, entry_items, found_tag, near_end
+from banknoteai.config import AUTHOR, AUTHOR_URL, GOOGLE_WEB_CLIENT_ID, LEGAL_NOTICE_URL, PRIVACY_URL, TERMS_URL
 from banknoteai.markup import escape, link
 from banknoteai.pkce import challenge_of, new_verifier
 from banknoteai.ui.widgets import (DANGER, GREEN, MUTED, AppButton, Card, Column, IconButton, Picture, Row, Text,
-                                   beside, dialog, icon, message, run, while_current)
+                                   beside, dialog, icon, message, numista_button, open_photo, run, while_current)
 
 EDUCATIONAL = ("BanknoteAI is a free, non-commercial, experimental project, developed as part of the AI Engineering "
                "programme at Turing College. You are talking to an artificial intelligence: its answers and "
@@ -99,7 +98,70 @@ class Page(Screen):
     def failed(self, error: Exception) -> None:
         self.body.clear_widgets()
         self.body.add_widget(Text(str(error), color=DANGER))
-        self.body.add_widget(AppButton("Try again", lambda: self.open(), kind="secondary"))
+        self.body.add_widget(AppButton("Try again", lambda: self.again(), kind="secondary"))
+
+    def again(self) -> None:
+        """Try again, Remove: the page as it is shown now asked for once more."""
+        self.open()
+
+
+class PagedPage(Page):
+    """A page of a list the server splits into pages (Found, My photos: 20 items each), with Previous / Next.
+    Only the page shown is asked for, with its pictures. Back from a chat opened here returns to the same page, at
+    the same place on it; the menu opens page 1 (as the website's menu)."""
+
+    key = ""  # the list in the server's answer
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.page = 1
+        self.left_at: float | None = None  # where the list was scrolled to when it was left
+
+    def fetch(self, page: int) -> dict: ...
+
+    def open(self, page: int = 1, back: bool = False, **_kwargs):
+        """back: returning from a chat opened from this page: the page and the place on it as they were left."""
+        place = self.left_at if back else None
+        self.page = self.page if back else max(int(page), 1)
+        self.left_at = None
+        self.scroll.scroll_y = 1
+        asked = self.page
+        self.load(lambda: self.fetch(asked), lambda data: self.shown(data, place))
+
+    def leave(self) -> None:
+        self.left_at = self.scroll.scroll_y
+
+    def reset(self) -> None:
+        super().reset()
+        self.page, self.left_at = 1, None  # another account starts on page 1
+
+    def again(self) -> None:
+        """The same page again: after a removal the server answers with the last page if this one is now empty."""
+        self.open(page=self.page)
+
+    def shown(self, data: dict, place: float | None = None) -> None:
+        self.page = data.get("page") or 1
+        self.show(data.get(self.key) or [])
+        if (data.get("pages") or 1) > 1:
+            self.body.add_widget(pager(self.page, data["pages"], lambda p: self.open(page=p)))
+        if place is not None:  # once the page is laid out (its pictures have fixed heights)
+            Clock.schedule_once(while_current(self, lambda _dt: setattr(self.scroll, "scroll_y", place)), .1)
+
+    def show(self, rows: list[dict]) -> None: ...
+
+
+def pager(page: int, pages: int, go) -> Row:
+    """Previous · "Page X of Y" · Next, compact for a phone; a button that leads nowhere is off."""
+    row = Row(height=40, spacing=6)
+    back = AppButton("Previous", lambda: go(page - 1), kind="secondary", height=40, size_hint_x=None, width=dp(96))
+    back.disabled = page <= 1
+    ahead = AppButton("Next", lambda: go(page + 1), kind="secondary", height=40, size_hint_x=None, width=dp(96))
+    ahead.disabled = page >= pages
+    where = Text(f"Page {page} of {pages}", size=13, color=MUTED, halign="center")
+    where.size_hint_y, where.valign = 1, "middle"
+    for widget in (back, where, ahead):
+        row.add_widget(widget)
+    return row
 
 
 # --- Sign-in -------------------------------------------------------------------------------------------------------------
@@ -190,30 +252,106 @@ class Tappable(ButtonBehavior, Card):
 
 
 class ChatsScreen(Page):
+    """The chats, the last active first: 10 at a time; the next 10 come when the list is scrolled near its end (or
+    with Load more), until the server has no more ("next" is null)."""
+
     title = "Your chats"
+    PAGE = 10
+    MARGIN = 240  # dp from the end of the list: the next page is asked for from here
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.head.add_widget(IconButton("add", "New chat", self.new_chat, kind="primary", width=76, height=52))
+        self.list = Column(spacing=10)
+        self.footer = Column(spacing=6)
+        self.shown: set[str] = set()  # the ids on the list: a chat that moved between pages is not shown twice
+        self.next: str | None = None  # the server's cursor for the next page; None: the list is complete
+        self.fetching = False  # one request for the next page at a time
+        self.keep_top: float | None = None  # while a page is added: the distance scrolled from the top, kept
+        self.scroll.bind(scroll_y=self.scrolled, on_scroll_start=lambda *_: setattr(self, "keep_top", None))
+        self.body.bind(height=self.hold_position)
 
     def open(self, **_kwargs):
-        self.load(_app().api.chats, self.show)
+        self.shown, self.next, self.fetching, self.keep_top = set(), None, False, None
+        self.load(lambda: _app().api.chats(limit=self.PAGE), self.show)
 
-    def show(self, chats: list[dict]) -> None:
+    def reset(self) -> None:
+        super().reset()
+        self.shown, self.next, self.fetching, self.keep_top = set(), None, False, None
+        self.creating = False
+
+    def show(self, page: dict) -> None:
         self.body.clear_widgets()
-        if not chats:
+        self.list.clear_widgets()
+        self.shown = set()
+        self.scroll.scroll_y = 1
+        if not page.get("chats"):
             self.body.add_widget(Text("No chats yet. Start one with New chat.", color=MUTED))
-        for chat in chats:  # one card per chat: a tap opens it, its own Delete is inside it on the right
-            row = Tappable(padding=(12, 8, 8, 8))
-            row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
-            texts = Column(spacing=2)
-            texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
-            found = chat.get("found_count") or 0
-            texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
-                                  size=13, color=MUTED))
-            row.add_widget(beside(texts, IconButton("delete", "Delete", lambda c=chat: self.delete(c),
-                                                    kind="danger_soft", width=60, height=50)))
-            self.body.add_widget(row)
+        self.body.add_widget(self.list)
+        self.body.add_widget(self.footer)
+        self.append(page)
+
+    def append(self, page: dict) -> None:
+        for chat in page.get("chats") or []:
+            if chat.get("id") in self.shown:
+                continue
+            self.shown.add(chat.get("id"))
+            self.list.add_widget(self.card(chat))
+        self.next = page.get("next")
+        self.show_footer()
+
+    def card(self, chat: dict) -> Tappable:
+        """One card per chat: a tap opens it, its own Delete is inside it on the right."""
+        row = Tappable(padding=(12, 8, 8, 8))
+        row.bind(on_release=lambda _w, c=chat: _app().go("chat", chat_id=c["id"]))
+        texts = Column(spacing=2)
+        texts.add_widget(Text(chat.get("title") or "New chat", bold=True))
+        found = chat.get("found_count") or 0
+        texts.add_widget(Text(when(chat.get("updated_at")) + (f"  ·  {found} in Found" if found else ""),
+                              size=13, color=MUTED))
+        row.add_widget(beside(texts, IconButton("delete", "Delete", lambda c=chat: self.delete(c),
+                                                kind="danger_soft", width=60, height=50)))
+        return row
+
+    def show_footer(self, problem: str = "") -> None:
+        """Under the list: "Loading…" while the next page is asked for, else Load more while there is one."""
+        self.footer.clear_widgets()
+        if problem:
+            self.footer.add_widget(Text(problem, size=13, color=DANGER))
+        if self.fetching:
+            self.footer.add_widget(Text("Loading…", size=13, color=MUTED, halign="center"))
+        elif self.next:
+            self.footer.add_widget(AppButton("Load more", self.load_more, kind="secondary", height=40))
+
+    def load_more(self) -> None:
+        if self.fetching or not self.next:
+            return
+        self.fetching, cursor = True, self.next
+        self.keep_top = (1 - self.scroll.scroll_y) * max(self.body.height - self.scroll.height, 0)
+        self.show_footer()
+
+        def got(page: dict) -> None:
+            self.fetching = False
+            self.append(page)
+            Clock.schedule_once(lambda _dt: setattr(self, "keep_top", None), .5)
+
+        def failed(error: Exception) -> None:
+            self.fetching, self.keep_top = False, None
+            self.show_footer(str(error))
+        run(lambda: _app().api.chats(limit=self.PAGE, before=cursor), while_current(self, got),
+            while_current(self, failed))
+
+    def scrolled(self, *_args) -> None:
+        """Near the end of the list: the next page, once (also while Kivy's scrolling slows down after the touch)."""
+        if self.next and not self.fetching and self.keep_top is None and near_end(
+                self.scroll.scroll_y, self.body.height, self.scroll.height, dp(self.MARGIN)):
+            self.load_more()
+
+    def hold_position(self, *_args) -> None:
+        """A page added below keeps what is on the screen where it is (Kivy keeps the relative position instead,
+        which would jump to the new end and ask for yet another page)."""
+        if self.keep_top is not None and self.body.height > self.scroll.height:
+            self.scroll.scroll_y = max(0., min(1., 1 - self.keep_top / (self.body.height - self.scroll.height)))
 
     creating = False  # a second tap while the first new chat is being made makes no second chat
 
@@ -231,11 +369,8 @@ class ChatsScreen(Page):
             message(str(error))
         run(_app().api.new_chat, made, failed)
 
-    def reset(self) -> None:
-        super().reset()
-        self.creating = False
-
     def delete(self, chat: dict) -> None:
+        """After the delete the list is loaded again from its first page (the server's order and cursors stay right)."""
         def chosen(value):
             run(lambda: _app().api.delete_chat(chat["id"], keep_found=value == "keep"), lambda _r: self.open())
         count = chat.get("found_count") or 0
@@ -245,11 +380,14 @@ class ChatsScreen(Page):
 
 
 # --- Found -----------------------------------------------------------------------------------------------------------
-class FoundScreen(Page):
-    title = "Found"
+class FoundScreen(PagedPage):
+    """Found, 20 items a page. An entry (one chat) shows its items on this page; total_items counts all of them."""
 
-    def open(self, **_kwargs):
-        self.load(_app().api.found, self.show)
+    title = "Found"
+    key = "entries"
+
+    def fetch(self, page: int) -> dict:
+        return _app().api.found(page)
 
     def show(self, entries: list[dict]) -> None:
         self.body.clear_widgets()
@@ -258,15 +396,15 @@ class FoundScreen(Page):
             self.body.add_widget(Text("Nothing yet. Start a chat to find a banknote or coin."))
         for entry in entries:  # as on My photos: the pictures, what it is, then the chat and Remove buttons
             card = Card(spacing=8)
-            items = entry.get("items") or []
+            items, several = entry.get("items") or [], entry_items(entry) > 1
             for item in items:
-                card.add_widget(self.item(entry, item, several=len(items) > 1))
+                card.add_widget(self.item(entry, item, several=several))
             about = f"{found_tag(entry).capitalize()}  ·  {entry.get('title') or 'Chat'}"
             about += " (chat deleted)" if entry.get("chat_deleted") else ""
             actions = []
             if not entry.get("chat_deleted"):
                 actions.append(IconButton("chats", "Chat", lambda e=entry: _app().go("chat", chat_id=e["chat_id"])))
-            actions.append(IconButton("unfound", "Remove all" if len(items) > 1 else "Remove",
+            actions.append(IconButton("unfound", "Remove all" if several else "Remove",
                                       lambda e=entry: self.remove(e, None), kind="danger_soft", width=72))
             card.add_widget(beside(Text(about, size=13, color=MUTED), *actions))
             self.body.add_widget(card)
@@ -293,9 +431,7 @@ class FoundScreen(Page):
             parts.append("[b]Catalog item[/b]")
         if item.get("status"):
             parts.append(f"[i]{escape(item['status'])}[/i]")
-        if item.get("url"):
-            parts.append("Source: " + link(f"Numista · {item.get('numista_id')}", item["url"], links))
-        elif item.get("numista_id"):
+        if item.get("numista_id"):  # the record opens with its button below the text
             parts.append(f"Source: Numista · {escape(item['numista_id'])}")
         else:
             parts.append("Source: our AI's suggestion, not verified in the catalog")
@@ -307,47 +443,58 @@ class FoundScreen(Page):
                              + (f" ({escape(who)})" if who else ""))
             parts.append(f"Picture{'s' if len(pictures) > 1 else ''}: " + "; ".join(named))
         records = item.get("open_sources") or []
-        if records:
-            parts.append(f"Museum record{'s' if len(records) > 1 else ''}: "
-                         + ", ".join(link(r.get("source") or "Museum", r.get("url"), links) for r in records))
+        if records:  # each with its years, material and size, as on the website's Found page
+            named = []
+            for r in records:
+                known = "; ".join(str(r[k]) for k in ("years", "material", "dimensions") if r.get(k))
+                named.append(link(r.get("source") or "Museum", r.get("url"), links)
+                             + (f" ({escape(known)})" if known else ""))
+            parts.append(f"Museum record{'s' if len(records) > 1 else ''}: " + "; ".join(named))
         text = Text(markup_text="\n".join(parts), links=links)
         if several:  # each item has its own Remove; the one at the bottom removes them all
             box.add_widget(beside(text, IconButton("unfound", "Remove", lambda: self.remove(entry, item),
                                                    kind="danger_soft")))
         else:
             box.add_widget(text)
+        if (numista := numista_button(item.get("url"))) is not None:
+            box.add_widget(numista)
         return box
 
     def remove(self, entry: dict, item: dict | None) -> None:
-        several = len(entry.get("items") or []) > 1
+        several = entry_items(entry) > 1
         if item is not None and not several:
             item = None  # the last item of an entry is the whole entry
 
         def chosen(_value):
             run(lambda: _app().api.remove_from_found(entry["chat_id"], (item or {}).get("numista_id") or "",
-                                                     (item or {}).get("item_id") or ""), lambda _r: self.open())
+                                                     (item or {}).get("item_id") or ""), lambda _r: self.again())
         question = "Remove this item from Found?" if item is not None or not several \
-            else "Remove all of these from Found?"
+            else f"Remove all {found_tag(entry)} of this chat from Found?"
         dialog(question, "", [("cancel", "Cancel"), ("remove", "Remove")], chosen, danger=("remove",))
 
 
 # --- My photos ---------------------------------------------------------------------------------------------------------
-class PhotosScreen(Page):
-    title = "My photos"
+class PhotosScreen(PagedPage):
+    """My photos, 20 a page, each as its small copy (thumb_url); a tap opens the saved photo full size in the app
+    (asked for only then)."""
 
-    def open(self, **_kwargs):
-        self.load(_app().api.photos, self.show)
+    title = "My photos"
+    key = "photos"
+
+    def fetch(self, page: int) -> dict:
+        return _app().api.photos(page)
 
     def show(self, photos: list[dict]) -> None:
         self.body.clear_widgets()
         self.body.add_widget(Text("The photos you uploaded for a search while Save my photos was on (Settings). Only "
-                                  "you see them. Removing a photo keeps what was read from it in its chat.",
-                                  color=MUTED))
+                                  "you see them. Tap a photo to see it full size. Removing a photo keeps what was "
+                                  "read from it in its chat.", color=MUTED))
         if not photos:
             self.body.add_widget(Text("No saved photos."))
         for photo in photos:
             card = Card(spacing=8)
-            card.add_widget(Picture([photo["url"]], height=200))
+            card.add_widget(Picture([photo.get("thumb_url") or photo["url"]], height=200,  # url: an older server
+                                    on_tap=lambda u=photo["url"]: open_photo(u)))
             texts = Column(spacing=2)
             texts.add_widget(Text(photo.get("chat_title") or "Chat", bold=True))
             texts.add_widget(Text(when(photo.get("created_at")), size=13, color=MUTED))
@@ -360,7 +507,7 @@ class PhotosScreen(Page):
     def remove(self, photo: dict) -> None:
         dialog("Remove this photo?", "It is deleted for good. Its chat keeps what was read from it.",
                [("cancel", "Cancel"), ("remove", "Remove photo")],
-               lambda _v: run(lambda: _app().api.remove_photo(photo["id"]), lambda _r: self.open()),
+               lambda _v: run(lambda: _app().api.remove_photo(photo["id"]), lambda _r: self.again()),
                danger=("remove",))
 
 
@@ -409,6 +556,18 @@ class SettingsScreen(Page):
         card.add_widget(AppButton(f"{icon('timezone', 20)}  {zone.replace('_', ' ')}", self.choose_timezone,
                                   kind="secondary", markup=True))
         self.body.add_widget(card)
+        countries = settings.get("countries") or []
+        if countries:
+            code = settings.get("country") or "DE"
+            name = next((c["name"] for c in countries if c["code"] == code), code)
+            card = Card()
+            card.add_widget(Text("Your country", size=18, bold=True))
+            card.add_widget(Text("Shop offers (\"Where to buy\") are searched in this country, in the app and on the "
+                                 "website. Only the item's value, currency, issuer, years and this country are "
+                                 "searched; nothing about you. Your device's location is never used.", size=13,
+                                 color=MUTED))
+            card.add_widget(AppButton(name, lambda: self.choose_country(countries, code), kind="secondary"))
+            self.body.add_widget(card)
         card = Card()
         card.add_widget(Text("Your account", size=18, bold=True))
         card.add_widget(Text("Clear all data in the account deletes all your chats, your Found list, your saved "
@@ -419,9 +578,8 @@ class SettingsScreen(Page):
         card.add_widget(AppButton("Remove my account", self.remove, kind="danger"))
         card.add_widget(AppButton("Sign out", self.sign_out, kind="secondary"))
         self.body.add_widget(card)
-        links: list[str] = []
-        self.body.add_widget(Text(markup_text=link("How the search works", SITE_URL + "/help", links), links=links,
-                                  halign="center"))
+        # No "How the search works": the website's help page is for signed-in website visitors only, and the app's
+        # sign-in is not one: the link led to Google's sign-in instead of the help.
         self.body.add_widget(legal_links())
 
     @staticmethod
@@ -442,6 +600,28 @@ class SettingsScreen(Page):
 
     def store_photos(self, on: bool) -> None:
         run(lambda: _app().api.store_photos(on), None, lambda e: (message(str(e)), self.open()))
+
+    def choose_country(self, countries: list[dict], current: str) -> None:
+        """The country whose shops "Where to buy" searches: a tap saves one (on the server, for the website too)."""
+        view = ModalView(size_hint=(.92, .8), auto_dismiss=True, background_color=(0, 0, 0, .45))
+        card = Card(padding=14, spacing=8)
+        card.size_hint_y = 1
+        card.unbind(minimum_height=card.setter("height"))
+        card.add_widget(Text("Your country", size=18, bold=True))
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        results = Column(spacing=4)
+        scroll.add_widget(results)
+        card.add_widget(scroll)
+        view.add_widget(card)
+
+        def chosen(code: str) -> None:
+            view.dismiss()
+            run(lambda: _app().api.set_country(code), lambda _v: self.open(), lambda e: message(str(e)))
+
+        for country in countries:
+            results.add_widget(AppButton(country["name"], lambda c=country["code"]: chosen(c),
+                                         kind="confirm" if country["code"] == current else "secondary", height=44))
+        view.open()
 
     def choose_timezone(self) -> None:
         """A search box and the matching zones: a tap saves one (on the server, for the website too)."""

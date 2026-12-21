@@ -89,8 +89,12 @@ class Api:
             pass  # signed out here anyway
 
     # --- Reads -----------------------------------------------------------------------------------------------------
-    def chats(self) -> list[dict]:
-        return self._send("GET", "/api/chats")["chats"]
+    def chats(self, limit: int | None = None, before: str | None = None) -> dict:
+        """{"chats": [...], "next": cursor or None}, the last active first. limit: at most this many (1-50; without
+        it, all of them); before: the "next" of the previous page."""
+        params = {k: v for k, v in (("limit", limit), ("before", before)) if v is not None}
+        data = self._send("GET", "/api/chats", params=params or None)
+        return {"chats": data.get("chats") or [], "next": data.get("next") or None}
 
     def new_chat(self) -> str:
         return self._send("POST", "/api/chats/new")["id"]
@@ -98,11 +102,15 @@ class Api:
     def chat(self, chat_id: str) -> dict:
         return self._send("GET", f"/api/chat/{chat_id}")
 
-    def found(self) -> list[dict]:
-        return self._send("GET", "/api/found")["entries"]
+    def found(self, page: int | None = None) -> dict:
+        """One page of Found (20 items; page 1 first): {"entries", "page", "pages", "per_page", "total"}. A page past
+        the end comes back as the last one ("page" says which). Without page: everything as one page."""
+        return _paged(self._send("GET", "/api/found", params=None if page is None else {"page": page}), "entries")
 
-    def photos(self) -> list[dict]:
-        return self._send("GET", "/api/photos")["photos"]
+    def photos(self, page: int | None = None) -> dict:
+        """One page of My photos (20; page 1 first): {"photos", "page", "pages", "per_page", "total"}; each photo has
+        "thumb_url" (at most 320 pixels on its longest side) for the list and "url" (the saved photo)."""
+        return _paged(self._send("GET", "/api/photos", params=None if page is None else {"page": page}), "photos")
 
     def settings(self) -> dict:
         return self._send("GET", "/api/settings")
@@ -111,14 +119,18 @@ class Api:
         return self._send("GET", f"/api/chat/{chat_id}/progress")
 
     def image(self, path_or_url: str) -> bytes:
-        """A picture: our own (a saved photo, with the token) or a public one (Wikimedia Commons, the catalog)."""
+        """A picture: our own (a saved photo, with the token) or a public one (Wikimedia Commons, the catalog). Our own
+        is only ever asked for at the site's /api/ path; a refused token signs out as any other call does."""
         own = path_or_url.startswith("/")
         url = self.site + path_or_url if own else path_or_url
         headers = self._auth() if own else {}
         try:
-            response = self.http.get(url, headers=headers, timeout=QUICK)
+            response = self.http.get(url, headers=headers, timeout=QUICK, allow_redirects=not own)
         except requests.RequestException as error:
             raise ApiError("The picture could not be loaded.") from error
+        if own and response.status_code in (301, 302, 303, 401):
+            self._forget(headers["Authorization"][len("Bearer "):])
+            raise SignedOut("Please sign in again.", 401, by_server=True)
         if response.status_code != 200 or not response.headers.get("Content-Type", "").startswith("image/"):
             raise ApiError("The picture could not be loaded.", response.status_code)
         return response.content
@@ -127,8 +139,9 @@ class Api:
     def send(self, chat_id: str, text: str) -> dict:
         return self._turn(chat_id, "messages", {"text": text})
 
-    def choose_kind(self, chat_id: str, kind: str) -> dict:
-        return self._turn(chat_id, "kind", {"kind": kind})
+    def choose_kind(self, chat_id: str, kind: str, wants: dict | None = None) -> dict:
+        """Banknote or coin, with the choices ticked above the buttons ({"history": bool, "buy": bool})."""
+        return self._turn(chat_id, "kind", {"kind": kind} | ({"wants": wants} if wants is not None else {}))
 
     def choose_method(self, chat_id: str, method: str) -> dict:
         return self._turn(chat_id, "method", {"method": method})
@@ -138,6 +151,14 @@ class Api:
 
     def mark_mine(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "mine", {"number": number, "revision": revision})
+
+    def not_mine(self, chat_id: str, number: int, revision) -> dict:
+        return self._turn(chat_id, "not-mine", {"number": number, "revision": revision})
+
+    def show_held(self, chat_id: str) -> dict:
+        """"Continue without another photo" / "Skip this question and show results": the results kept while the
+        assistant's question is open (no new search)."""
+        return self._turn(chat_id, "show-held", {})
 
     def verify(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "verify", {"number": number, "revision": revision})
@@ -152,6 +173,14 @@ class Api:
     def details(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
                           timeout=60)
+
+    def item_history(self, chat_id: str, number: int, revision) -> dict:
+        """"History" under a result: the assistant decides how to answer (a chat turn)."""
+        return self._turn(chat_id, "history", {"number": number, "revision": revision})
+
+    def where_to_buy(self, chat_id: str, number: int, revision) -> dict:
+        """"Where to buy" under a result: the assistant searches shops in the profile country (a chat turn)."""
+        return self._turn(chat_id, "offers", {"number": number, "revision": revision})
 
     def figures(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/figures", json={"number": number, "revision": revision},
@@ -180,6 +209,10 @@ class Api:
     def set_timezone(self, zone: str) -> str:
         return self._send("POST", "/api/settings/timezone", json={"timezone": zone})["timezone"]
 
+    def set_country(self, code: str) -> str:
+        """The profile country (shared with the website): where shop offers are searched."""
+        return self._send("POST", "/api/settings/country", json={"country": code})["country"]
+
     def clear_account(self) -> None:
         self._send("POST", "/api/account/clear", json={"confirm": "clear"})
 
@@ -203,13 +236,13 @@ class Api:
         if token and self.tokens.get() == token:
             self.tokens.set(None)
 
-    def _send(self, method: str, path: str, *, json=None, files=None, auth: bool = True, timeout: int = QUICK,
-              token: str | None = None):
+    def _send(self, method: str, path: str, *, json=None, files=None, params=None, auth: bool = True,
+              timeout: int = QUICK, token: str | None = None):
         headers = self._auth(token) if auth else {}
         sent_token = headers.get("Authorization", "")[len("Bearer "):] or None
         try:
-            response = self.http.request(method, self.site + path, json=json, files=files, headers=headers,
-                                         timeout=timeout, allow_redirects=False)
+            response = self.http.request(method, self.site + path, params=params, json=json, files=files,
+                                         headers=headers, timeout=timeout, allow_redirects=False)
         except requests.Timeout as error:
             raise ApiError("The server took too long to answer. Please try again.") from error
         except requests.RequestException as error:
@@ -228,3 +261,11 @@ class Api:
                                        "The server ran into a problem. Please try again in a moment.")
             raise ApiError(message, response.status_code)
         return data
+
+
+def _paged(data: dict, key: str) -> dict:
+    """A page as the screens use it: the list under key, and page/pages (1 of 1 from a server without pages)."""
+    rows = data.get(key) or []
+    page = max(int(data.get("page") or 1), 1)
+    return {key: rows, "page": page, "pages": max(int(data.get("pages") or 1), page),
+            "per_page": data.get("per_page") or len(rows), "total": data.get("total", len(rows))}

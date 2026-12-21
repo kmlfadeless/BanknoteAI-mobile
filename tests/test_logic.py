@@ -69,8 +69,21 @@ def test_usage_and_labels_as_on_the_website():
     assert chatlogic.mine_text({}, 2, "coin") == ("Number 2 is my coin", False)
     assert chatlogic.mine_text({"mine_label": "Save to Found"}, 2, "coin") == ("Save number 2 to Found", True)
     assert chatlogic.found_tag({"kind": "coin", "items": [1, 2]}) == "2 coins"
+    assert chatlogic.found_tag({"kind": "coin", "items": [1], "total_items": 3}) == "3 coins"  # on other pages too
+    assert chatlogic.found_tag({"kind": "banknote", "items": [1], "total_items": 1}) == "banknote"
     assert [v for v, _ in chatlogic.delete_choices(0)] == ["cancel", "all"]
     assert [v for v, _ in chatlogic.delete_choices(3)] == ["cancel", "all", "keep"]
+
+
+def test_send_says_how_many_photos_it_sends():
+    assert [chatlogic.send_label(n) for n in (0, 1, 2)] == ["Send photo", "Send photo", "Send 2 photos"]
+
+
+def test_the_next_chats_are_asked_for_near_the_end_of_the_list():
+    assert chatlogic.near_end(0, 2000, 800, 240)  # at the end
+    assert chatlogic.near_end(.1, 2000, 800, 240)  # 120 pixels before it
+    assert not chatlogic.near_end(.5, 2000, 800, 240)
+    assert not chatlogic.near_end(0, 600, 800, 240)  # shorter than the window: Load more does it
 
 
 def _photo(fmt="JPEG", size=(3000, 1000), exif_rotation=None):

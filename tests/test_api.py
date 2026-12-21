@@ -79,10 +79,10 @@ def test_a_refused_id_token_keeps_no_token():
 
 
 def test_calls_carry_the_token_and_never_follow_a_redirect():
-    client, _ = api(Response(data={"chats": [{"id": "c1"}]}))
-    assert client.chats() == [{"id": "c1"}]
+    client, _ = api(Response(data={"chats": [{"id": "c1"}], "next": None}))
+    assert client.chats() == {"chats": [{"id": "c1"}], "next": None}
     _, url, kwargs = client.http.sent[0]
-    assert url == "https://example.test/api/chats"
+    assert url == "https://example.test/api/chats" and kwargs["params"] is None
     assert kwargs["headers"] == {"Authorization": "Bearer tok"} and kwargs["allow_redirects"] is False
 
 
@@ -155,6 +155,22 @@ def test_own_pictures_need_the_token_public_ones_do_not():
         client.image("https://example.org/page")
 
 
+def test_a_saved_photo_is_asked_for_with_the_token_and_a_refusal_is_told_apart():
+    client, tokens = api(Response(status=404, content=b"<html>", content_type="text/html"),
+                         Response(status=401, content=b"<html>", content_type="text/html"),
+                         Response(status=401, data={"error": "Please sign in."}))
+    with pytest.raises(ApiError) as gone:  # removed meanwhile (or another account's): not found, still signed in
+        client.image("/api/chat/c1/photos/p9")
+    assert gone.value.status == 404 and not isinstance(gone.value, SignedOut) and tokens.token == "tok"
+    assert client.http.sent[0][2]["allow_redirects"] is False  # our own photo: never followed elsewhere
+    with pytest.raises(ApiError) as public:  # a public picture's own refusal says nothing about our sign-in
+        client.image("https://upload.wikimedia.org/x.jpg")
+    assert not isinstance(public.value, SignedOut) and tokens.token == "tok"
+    with pytest.raises(SignedOut) as refused:
+        client.image("/api/chat/c1/photos/p1")
+    assert refused.value.by_server and tokens.token is None
+
+
 def test_signing_out_and_removing_the_account_forget_the_token():
     client, tokens = api(Response(data={"ok": True}))
     client.sign_out()
@@ -169,3 +185,22 @@ def test_signing_out_and_removing_the_account_forget_the_token():
     client, tokens = api(Response(data={"redirect": "/"}))
     client.remove_account()
     assert client.http.sent[0][2]["json"] == {"confirm": "remove"} and tokens.token is None
+
+
+def test_lists_ask_for_one_page_with_their_query_parameters():
+    client, _ = api(Response(data={"chats": [{"id": "c1"}], "next": "cursor-1"}),
+                    Response(data={"chats": [{"id": "c2"}], "next": None}),
+                    Response(data={"entries": [{"chat_id": "c1", "items": [], "total_items": 3}], "page": 2,
+                                   "pages": 3, "per_page": 20, "total": 45}),
+                    Response(data={"photos": [], "page": 1, "pages": 1, "per_page": 20, "total": 0}),
+                    Response(data={"entries": [{"chat_id": "c1", "items": []}]}))
+    assert client.chats(limit=10) == {"chats": [{"id": "c1"}], "next": "cursor-1"}
+    assert client.chats(limit=10, before="cursor-1") == {"chats": [{"id": "c2"}], "next": None}
+    found = client.found(2)
+    assert (found["page"], found["pages"], found["total"]) == (2, 3, 45) and found["entries"][0]["total_items"] == 3
+    assert client.photos(1)["photos"] == []
+    everything = client.found()  # without a page: everything, as from a server without pages
+    assert (everything["page"], everything["pages"], len(everything["entries"])) == (1, 1, 1)
+    sent = [(url.removeprefix("https://example.test"), kwargs["params"]) for _m, url, kwargs in client.http.sent]
+    assert sent == [("/api/chats", {"limit": 10}), ("/api/chats", {"limit": 10, "before": "cursor-1"}),
+                    ("/api/found", {"page": 2}), ("/api/photos", {"page": 1}), ("/api/found", None)]
