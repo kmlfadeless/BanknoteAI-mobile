@@ -184,6 +184,7 @@ class ItemCard(Card):
         self.screen, self.picker, self.item = screen, picker, item
         self.number = item.get("number")
         self.mine = False
+        self.not_mine = False  # "This is not mine" was pressed
         self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"))
         self.add_widget(self.pictures)
         self.about = Text("")
@@ -202,6 +203,11 @@ class ItemCard(Card):
                 button = AppButton(label, self.choose, kind="confirm", height=40)
                 self.add_widget(button)
                 self.actions.append(button)
+            if picker.get("not_mine_button"):  # the only result: nothing to choose, it can be rejected
+                button = AppButton(picker.get("not_mine_label") or "This is not mine", self.reject, kind="secondary",
+                                   height=40)
+                self.add_widget(button)
+                self.actions.append(button)
             if item.get("checkable"):
                 button = AppButton("Check in catalog", lambda: screen.post(
                     lambda chat_id: _api().verify(chat_id, self.number, picker.get("revision")),
@@ -213,7 +219,9 @@ class ItemCard(Card):
         item, links = self.item, []
         saving = mine_text(self.picker, self.number, None)[1]
         lines = []
-        if self.mine:
+        if self.not_mine:
+            lines.append("[color=5d6a61][b]Not yours[/b][/color]")
+        elif self.mine:
             lines.append(f"[color=1d4a37][b]{'Saved' if saving else 'Yours'}[/b][/color]")
         title, _ = to_markup(f"{self.number}. **{item.get('title') or ''}**", links)
         lines.append(title)
@@ -227,12 +235,17 @@ class ItemCard(Card):
             lines.append(credits_line(item["credits"], links))
         lines.append(f"[size=13sp]{source_line(item, links)}[/size]")
         self.about.text, self.about.links = "\n".join(lines), links
-        self.background = GREEN_SOFT if self.mine else CARD
+        self.background = GREEN_SOFT if self.mine and not self.not_mine else CARD
 
     def choose(self):
         text, saving = mine_text(self.picker, self.number, self.screen.kind)
         self.screen.post(lambda chat_id: _api().mark_mine(chat_id, self.number, self.picker.get("revision")),
                          text, done=lambda: self.screen.mark_mine([self.number], keep=saving), list_action=True)
+
+    def reject(self):
+        self.screen.post(lambda chat_id: _api().not_mine(chat_id, self.number, self.picker.get("revision")),
+                         f"This is not my {self.screen.kind or 'item'}",
+                         done=lambda: self.screen.mark_not_mine([self.number]), list_action=True)
 
     def lock(self):
         for widget in self.actions:
@@ -287,6 +300,16 @@ class PickerView(Column):
         for card in self.cards:
             card.mine = str(card.number) in mine or (keep and card.mine)
             card.render()
+
+    def mark_not_mine(self, numbers: list):
+        rejected = {str(n) for n in numbers}
+        for card in self.cards:
+            if str(card.number) in rejected:
+                card.not_mine = True
+                for button in [w for w in card.actions if not isinstance(w, Details)]:  # More details stays
+                    card.remove_widget(button)
+                    card.actions.remove(button)
+                card.render()
 
 
 def cards_view(view: dict) -> Column:
@@ -468,6 +491,7 @@ class ChatScreen(Screen):
             self.add_message(message, i == last and active_picker(message, view.get("phase")))
         if self.pickers:
             self.pickers[-1].mark_mine(view.get("mine") or [])
+            self.pickers[-1].mark_not_mine(view.get("not_mine") or [])
         self.show_phase(view.get("phase"))
         if notice:
             self.messages.add_widget(self.bubble("assistant", notice, error=True))
@@ -509,6 +533,10 @@ class ChatScreen(Screen):
     def mark_mine(self, numbers, keep=False):
         if self.pickers:
             self.pickers[-1].mark_mine(numbers, keep)
+
+    def mark_not_mine(self, numbers):
+        if self.pickers and numbers:
+            self.pickers[-1].mark_not_mine(numbers)
 
     def enrich(self, picker: PickerView):
         """Commons pictures arrive after the list is on screen; a newer list makes the answer stale."""
@@ -739,6 +767,7 @@ class ChatScreen(Screen):
             if done is not None:
                 done()
             self.mark_mine(data.get("mine") or [])
+            self.mark_not_mine(data.get("not_mine") or [])
             self.found_count = data.get("found_count", self.found_count)
             if data.get("chat_title"):
                 self.title.text = escape(data["chat_title"])

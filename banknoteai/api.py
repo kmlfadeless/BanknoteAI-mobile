@@ -139,6 +139,9 @@ class Api:
     def mark_mine(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "mine", {"number": number, "revision": revision})
 
+    def not_mine(self, chat_id: str, number: int, revision) -> dict:
+        return self._turn(chat_id, "not-mine", {"number": number, "revision": revision})
+
     def verify(self, chat_id: str, number: int, revision) -> dict:
         return self._turn(chat_id, "verify", {"number": number, "revision": revision})
 

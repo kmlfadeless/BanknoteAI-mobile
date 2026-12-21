@@ -609,3 +609,35 @@ def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
     found = app.screens.get_screen("found")
     press(found, "Open on Numista")
     assert app.opened[-1] == "https://en.numista.com/100"
+
+
+def test_one_result_offers_this_is_not_mine_and_the_card_then_says_not_yours(app):
+    from banknoteai.ui.chat_screen import ItemCard
+
+    one = {**PICKER, "mine_buttons": False, "not_mine_button": True, "not_mine_label": "This is not mine",
+           "items": PICKER["items"][:1]}
+    app.api.view = {**VIEW, "messages": [*VIEW["messages"][:-1], {"role": "assistant", "text": "", "picker": one}]}
+    reply = {"messages": [{"role": "assistant", "text": "Noted: it is not yours."}], "phase": "results",
+             "kind": "banknote", "found_count": 0, "mine": [], "not_mine": [1], "more_search": False}
+    answers = app.api.answers
+    app.api.answers = lambda name: reply if name == "not_mine" else answers(name)
+    app.go("chat", chat_id="c1")
+    screen = app.screens.get_screen("chat")
+    [card] = [w for w in screen.walk() if isinstance(w, ItemCard)]
+    assert buttons(card, "This is not mine") and not buttons(card, "This is mine")
+    press(card, "This is not mine")
+    assert app.api.calls[-1][0] == "not_mine" and app.api.calls[-1][1][1:] == (1, 3)
+    assert "This is not my banknote" in texts(screen)
+    assert card.not_mine and "Not yours" in card.about.text and not buttons(card, "This is not mine")
+    assert buttons(card, "More details") and buttons(card, "Open on Numista")
+
+
+def test_a_chat_loaded_again_shows_the_rejected_only_result_as_not_yours(app):
+    from banknoteai.ui.chat_screen import ItemCard
+
+    one = {**PICKER, "mine_buttons": False, "not_mine_button": True, "items": PICKER["items"][:1]}
+    app.api.view = {**VIEW, "not_mine": [1],
+                    "messages": [*VIEW["messages"][:-1], {"role": "assistant", "text": "", "picker": one}]}
+    app.go("chat", chat_id="c1")
+    [card] = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
+    assert card.not_mine and not buttons(card, "This is not mine")
