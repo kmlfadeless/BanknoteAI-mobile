@@ -44,6 +44,30 @@ def last_list_index(messages: list[dict]) -> int:
     return len(marks) - 1 - marks[::-1].index(True) if True in marks else -1
 
 
+def plain(text: str | None) -> str:
+    return " ".join(str(text or "").split())
+
+
+def customer_messages(messages: list[dict]) -> list[str]:
+    """What the customer said, in order. The server adds exactly one such message for every action it carries out."""
+    return [plain(m.get("text")) for m in messages if m.get("role") == "user"]
+
+
+def turn_outcome(view: dict, asked: list[str], phase: str | None, text: str = "") -> str:
+    """What became of an action whose answer was lost, from the chat as the server has it now. asked and phase: the
+    customer's messages and the step before it; text: the typed message, if it was one. "answered"; "taken": the
+    server has it but gave no answer (it failed, or is still at it); "missing": it never arrived."""
+    messages = view.get("messages") or []
+    now = customer_messages(messages)
+    if text:
+        taken = now.count(plain(text)) > asked.count(plain(text))
+    else:
+        taken = len(now) > len(asked) or view.get("phase") != phase
+    if not taken:
+        return "missing"
+    return "taken" if messages and messages[-1].get("role") == "user" else "answered"
+
+
 def usage_line(usage: dict | None) -> str:
     """What a reply cost: model calls, tokens, price ("about" for an estimate), catalog requests."""
     if not usage:

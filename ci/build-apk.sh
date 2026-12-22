@@ -34,8 +34,21 @@ fi
 # reuses it: a half-upgraded pip there breaks the next build ("cannot import name 'capture_logging'"). Made anew.
 rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/venv
 
+# python-for-android keeps a package it finds installed, whatever its version, and a finished distribution with it. So
+# when the packages in buildozer.spec have changed since the last build in this cache, both are made anew (only these:
+# the SDK, the NDK and the downloads stay).
+packages=$(grep -E '^(requirements|p4a\.branch) *=' buildozer.spec)
+built=$BUILDOZER_BUILD_DIR/packages.txt
+if [ "$(cat "$built" 2>/dev/null)" != "$packages" ]; then
+    echo "The packages have changed since the last build here: installing them anew"
+    rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/python-installs \
+        "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/dists
+    rm -f "$built"
+fi
+
 # The passwords are for apksigner only: python-for-android and Gradle never see them.
 env -u KEYSTORE_PASSWORD -u KEY_PASSWORD buildozer android release
+printf '%s\n' "$packages" > "$built"
 
 unsigned=$(ls "$BUILDOZER_BIN_DIR"/*-release-unsigned.apk)
 tools=$sdk/build-tools/$build_tools

@@ -13,10 +13,11 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.text import LabelBase
+from kivy.core.text.markup import MarkupLabel
 from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.graphics.transformation import Matrix
 from kivy.metrics import dp, sp
-from kivy.properties import ListProperty, StringProperty
+from kivy.properties import ListProperty, NumericProperty, StringProperty
 from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -127,12 +128,45 @@ class Text(Label):
             pass
 
 
+class Title(Text):
+    """A heading of at most two lines beside buttons: a longer one ends with "…" (also with a larger system font).
+    full is the whole text."""
+
+    full = StringProperty("")
+    LINES = 2
+
+    def __init__(self, **kwargs):
+        super().__init__("", bold=True, color=GREEN, **kwargs)
+        self.size_hint_y, self.valign = 1, "middle"
+        self.bind(full=self.shorten_to_fit, width=self.shorten_to_fit, font_size=self.shorten_to_fit)
+
+    def shorten_to_fit(self, *_args) -> None:
+        def fits(text: str) -> bool:
+            label = MarkupLabel(text=escape(text), font_size=self.font_size, bold=True, text_size=(self.width, None))
+            label.refresh()
+            return label.texture.height <= line * (self.LINES + .5)
+        one = MarkupLabel(text="X", font_size=self.font_size, bold=True)
+        one.refresh()
+        line = one.texture.height
+        shown = self.full
+        if shown and not fits(shown):
+            low, high = 0, len(shown)  # the longest beginning that fits with "…"
+            while low < high:
+                middle = (low + high + 1) // 2
+                low, high = (middle, high) if fits(shown[:middle].rstrip() + "…") else (low, middle - 1)
+            shown = shown[:low].rstrip() + "…"
+        self.text = escape(shown)
+
+
 class AppButton(Button):
     """kind: primary (green), confirm (green, bold), secondary (pale green), danger (red), danger_soft (pale red),
     choice (pale gold). Rounded; a little darker while pressed, faded while off. fill and color can be changed later
-    (the menu), or both with paint()."""
+    (the menu), or both with paint(). height is the least: with a larger system font, or a longer label, the button
+    grows to its text (needed), and its Row with it (shared: the height of the tallest one beside it)."""
 
     fill = ListProperty(GREEN)
+    needed = NumericProperty(0)
+    shared = NumericProperty(0)
     COLOURS = {"primary": (GREEN, (1, 1, 1, 1)), "confirm": (GREEN_MID, (1, 1, 1, 1)),
                "secondary": (GREEN_SOFT, GREEN), "danger": (DANGER, (1, 1, 1, 1)), "danger_soft": (DANGER_SOFT, DANGER),
                "choice": (GOLD_PALE, INK)}
@@ -150,7 +184,10 @@ class AppButton(Button):
             self._colour = Color(*background)
             self._shape = RoundedRectangle(radius=[dp(radius)])
         self.bind(pos=self._draw, size=self._draw, fill=self._draw, state=self._draw, disabled=self._draw)
-        self.bind(size=lambda *_: setattr(self, "text_size", (self.width - dp(12), None)))
+        self.least = dp(height)
+        self.bind(width=lambda *_: setattr(self, "text_size", (self.width - dp(12), None)),
+                  texture_size=lambda *_: setattr(self, "needed", self.texture_size[1] + dp(4)),
+                  needed=self._grow, shared=self._grow)
         if on_press is not None:
             self.bind(on_release=lambda *_: on_press())
 
@@ -159,6 +196,10 @@ class AppButton(Button):
         self.fill, self.color = self.COLOURS[kind]
         self.disabled_color = (*self.color[:3], .6)
         self.bold = kind in ("primary", "confirm", "danger")
+
+    def _grow(self, *_):
+        if self.size_hint_y is None:
+            self.height = max(self.least, self.needed, self.shared)
 
     def _draw(self, *_):
         shade = .85 if self.state == "down" else 1
@@ -218,18 +259,40 @@ class Card(BoxLayout):
 
 
 class Column(BoxLayout):
-    """A vertical stack that grows with its content (inside a ScrollView)."""
+    """A vertical stack that grows with its content (inside a ScrollView); empty, it takes no room."""
 
     def __init__(self, spacing=8, padding=0, **kwargs):
+        kwargs.setdefault("height", 0)  # not Kivy's 100 pixels until the first child comes
         super().__init__(orientation="vertical", size_hint_y=None, spacing=dp(spacing), padding=dps(padding),
                          **kwargs)
         self.bind(minimum_height=self.setter("height"))
 
 
 class Row(BoxLayout):
+    """Side by side, at least this high; its buttons grow together when the text of one needs more room."""
+
     def __init__(self, height=46, spacing=8, **kwargs):
         super().__init__(orientation="horizontal", size_hint_y=None, height=dp(height), spacing=dp(spacing),
                          **kwargs)
+        self.least, self.hidden = dp(height), False
+
+    def add_widget(self, widget, *args, **kwargs):
+        super().add_widget(widget, *args, **kwargs)
+        if isinstance(widget, AppButton):
+            widget.bind(needed=self.fit)
+            self.fit()
+
+    def show(self, shown: bool) -> None:
+        """Hidden, it takes no room and no taps (the menu on the sign-in screen, the text box beside a choice)."""
+        self.hidden, self.opacity, self.disabled = not shown, 1 if shown else 0, not shown
+        self.fit()
+
+    def fit(self, *_args) -> None:
+        grown = [b for b in self.children if isinstance(b, AppButton)]
+        tallest = max((b.needed for b in grown), default=0)
+        for button in grown:
+            button.shared = tallest if tallest > button.least else 0
+        self.height = 0 if self.hidden else max([self.least, tallest, *(b.least for b in grown)])
 
 
 def beside(left, *buttons, gap: float = 8) -> BoxLayout:
@@ -237,15 +300,15 @@ def beside(left, *buttons, gap: float = 8) -> BoxLayout:
     line = BoxLayout(size_hint_y=None, spacing=dp(gap))
     left.pos_hint = {"center_y": .5}
     line.add_widget(left)
-    tallest = max((b.height for b in buttons), default=0)
     for button in buttons:
         holder = AnchorLayout(size_hint_x=None, width=button.width)
         holder.add_widget(button)
         line.add_widget(holder)
 
     def fit(*_):
-        line.height = max(left.height, tallest)
-    left.bind(height=fit)
+        line.height = max(left.height, *(b.height for b in buttons))
+    for widget in (left, *buttons):
+        widget.bind(height=fit)
     fit()
     return line
 

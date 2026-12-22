@@ -204,3 +204,51 @@ def test_lists_ask_for_one_page_with_their_query_parameters():
     sent = [(url.removeprefix("https://example.test"), kwargs["params"]) for _m, url, kwargs in client.http.sent]
     assert sent == [("/api/chats", {"limit": 10}), ("/api/chats", {"limit": 10, "before": "cursor-1"}),
                     ("/api/found", {"page": 2}), ("/api/photos", {"page": 1}), ("/api/found", None)]
+
+
+# --- Time limits, and what a failure says about the request --------------------------------------------------------------
+def test_connecting_has_its_own_short_limit():
+    from banknoteai import api as module
+
+    client, _ = api(*[Response(data={"chats": []})] * 5)
+    client.chats()
+    client.send("c1", "a note")
+    client.details("c1", 1, 1)
+    client.pictures("c1", 1)
+    client.submit_photos("c1", [b"x"])
+    assert [k["timeout"] for _m, _u, k in client.http.sent] == [(10, 20), (10, 180), (10, 60), (10, 90), (30, 180)]
+    assert module.QUICK[0] == module.TURN[0] == module.CONNECT
+
+
+@pytest.mark.parametrize("answer, unsure", [
+    (requests.ConnectTimeout(), False), (requests.ReadTimeout(), True), (requests.ConnectionError("reset"), True),
+    (Response(502), True), (Response(504), True), (Response(200), True),  # an answer cut short
+    (Response(500, {"error": "x"}), False), (Response(409, {"error": "x"}), False), (Response(429), False)])
+def test_a_failure_says_whether_the_server_may_have_carried_the_request_out(answer, unsure):
+    client, _ = api(answer)
+    with pytest.raises(ApiError) as error:
+        client.send("c1", "a note")
+    assert error.value.unsure is unsure
+
+
+def test_a_refused_connection_and_a_lost_answer_are_told_apart_on_a_real_socket():
+    import socket
+    import threading
+
+    listening = socket.create_server(("127.0.0.1", 0))
+    port = listening.getsockname()[1]
+
+    def take_the_request_and_hang_up():
+        connection, _ = listening.accept()
+        connection.recv(65536)
+        connection.close()
+        listening.close()
+    thread = threading.Thread(target=take_the_request_and_hang_up)
+    thread.start()
+    client = Api(Tokens(), site=f"http://127.0.0.1:{port}")
+    with pytest.raises(ApiError) as lost:
+        client.send("c1", "a note")
+    thread.join()
+    with pytest.raises(ApiError) as refused:
+        client.send("c1", "a note")
+    assert lost.value.unsure and not refused.value.unsure and "No connection" in str(refused.value)

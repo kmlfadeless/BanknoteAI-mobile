@@ -112,6 +112,191 @@ def test_other_files_are_refused(data):
         photos.prepare(data)
 
 
+def _corners(data):
+    """The colour of each corner: top left, top right, bottom left, bottom right."""
+    image = Image.open(io.BytesIO(data)).convert("RGB")
+    w, h = image.size
+    names = {(255, 0, 0): "red", (0, 255, 0): "green", (0, 0, 255): "blue", (255, 255, 255): "white"}
+
+    def name(x, y):
+        pixel = image.getpixel((x, y))
+        return min(names.items(), key=lambda n: sum(abs(a - b) for a, b in zip(n[0], pixel)))[1]
+    return [name(w // 8, h // 8), name(w * 7 // 8, h // 8), name(w // 8, h * 7 // 8), name(w * 7 // 8, h * 7 // 8)]
+
+
+def _four_colours(size, fmt="JPEG", **save):
+    image = Image.new("RGB", size, "white")
+    half = (size[0] // 2, size[1] // 2)
+    for colour, at in (("red", (0, 0)), ("lime", (half[0], 0)), ("blue", (0, half[1]))):
+        image.paste(colour, (*at, at[0] + half[0], at[1] + half[1]))
+    out = io.BytesIO()
+    image.save(out, fmt, **save)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+@pytest.mark.parametrize("orientation, corners", [
+    (1, "red green blue white"), (2, "green red white blue"), (3, "white blue green red"),
+    (4, "blue white red green"), (5, "red blue green white"), (6, "blue red white green"),
+    (7, "white green blue red"), (8, "green white red blue")])
+def test_every_orientation_is_turned_upright_after_the_photo_was_shrunk(fmt, orientation, corners):
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    ready = photos.prepare(_four_colours((4400, 2200), fmt, exif=exif))
+    assert _corners(ready) == corners.split()
+    assert Image.open(io.BytesIO(ready)).size == ((2048, 1024) if orientation < 5 else (1024, 2048))
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_nothing_of_the_original_but_the_picture_is_sent(fmt):
+    from PIL import PngImagePlugin
+
+    exif = Image.Exif()
+    exif[0x010F], exif[0x0112], exif[0x8825] = "SECRETCAMERA", 6, {2: (48.0, 8.0, 0.0)}  # maker, orientation, GPS
+    extra = {"JPEG": {"comment": b"SECRETCOMMENT", "xmp": b"<x>SECRETXMP</x>", "icc_profile": b"SECRETICC" * 20},
+             "WEBP": {"xmp": b"<x>SECRETXMP</x>", "icc_profile": b"SECRETICC" * 20}, "PNG": {}}[fmt]
+    if fmt == "PNG":
+        extra["pnginfo"] = PngImagePlugin.PngInfo()
+        extra["pnginfo"].add_text("Comment", "SECRETCOMMENT")
+        extra["pnginfo"].add_itxt("XML:com.adobe.xmp", "<x>SECRETXMP</x>")
+    original = _four_colours((600, 400), fmt, exif=exif, **extra)
+    assert b"SECRET" in original
+    ready = photos.prepare(original)
+    assert b"SECRET" not in ready and b"Exif" not in ready and b"adobe" not in ready
+    kinds = set()
+    at = 2
+    while ready[at + 1] != 0xDA:  # every segment before the picture itself
+        kinds.add(ready[at + 1])
+        at += 2 + int.from_bytes(ready[at + 2:at + 4], "big")
+    assert 0xFE not in kinds and not kinds & set(range(0xE1, 0xF0))  # no comment, no APP1-APP15
+    assert _corners(ready) == ["blue", "red", "white", "green"]
+
+
+def test_a_200_megapixel_jpeg_is_decoded_small(monkeypatch):
+    from PIL import ImageFile
+
+    out = io.BytesIO()
+    Image.new("L", (16320, 12240), 90).save(out, "JPEG", quality=30)
+    decoded = []
+    load = ImageFile.ImageFile.load
+
+    def noted(self):
+        if self.tile:
+            decoded.append(self.size)
+        return load(self)
+    monkeypatch.setattr(ImageFile.ImageFile, "load", noted)
+    limit = Image.MAX_IMAGE_PIXELS
+    ready = Image.open(io.BytesIO(photos.prepare(out.getvalue())))
+    assert ready.size == (2048, 1536) and decoded[0] == (4080, 3060)
+    assert Image.MAX_IMAGE_PIXELS == limit  # Pillow's own protection stays as it was
+
+
+@pytest.mark.parametrize("fmt, save", [("JPEG", {}), ("JPEG", {"progressive": True}), ("PNG", {}), ("WEBP", {})])
+def test_a_photo_over_the_limit_is_refused_in_plain_words_before_it_is_decoded(monkeypatch, fmt, save):
+    monkeypatch.setattr(photos, "MAX_WHOLE_PIXELS", 999 if fmt != "WEBP" else 10 ** 6)
+    monkeypatch.setattr(photos, "MAX_WEBP_PIXELS", 999)
+    monkeypatch.setattr(photos, "MAX_JPEG_PIXELS", 999 if not save else 10 ** 6)
+    monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: pytest.fail("decoded"))
+    with pytest.raises(photos.PhotoProblem, match="^This photo is too large to open"):
+        photos.prepare(_four_colours((100, 100), fmt, **save))
+
+
+def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(monkeypatch):
+    from PIL import WebPImagePlugin, features
+
+    webp = _four_colours((80, 60), "WEBP")
+    assert photos.prepare(webp) and "WebP" in photos.wrong_format()
+    monkeypatch.setattr(WebPImagePlugin, "SUPPORTED", False)
+    monkeypatch.setattr(features, "check", lambda name: name != "webp")
+    with pytest.raises(photos.PhotoProblem, match="^Please choose JPEG or PNG photos.$"):
+        photos.prepare(webp)
+
+
+def test_what_goes_wrong_inside_pillow_is_never_shown(monkeypatch):
+    def png_of(width, height):  # only a header: enough for Pillow's own limit
+        import struct
+        import zlib
+
+        head = b"IHDR" + struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + head + struct.pack(">I", zlib.crc32(head))
+    whole = _four_colours((800, 600))
+    for data in (png_of(30000, 30000), whole[:len(whole) // 2], whole[:30], _four_colours((800, 600), "PNG")[:200]):
+        with pytest.raises(photos.PhotoProblem) as problem:
+            photos.prepare(data)
+        assert str(problem.value) in (photos.TOO_LARGE, photos.wrong_format(),
+                                      "This photo could not be read. Please choose another one.")
+    monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: 1 / 0)
+    with pytest.raises(photos.PhotoProblem, match="could not be read"):
+        photos.prepare(whole)
+
+
+def test_photos_are_read_on_a_thread_of_their_own():
+    """Android hands a chosen photo over on its main thread: reading it there (from the cloud) would freeze it."""
+    pytest.importorskip("kivy")
+    import queue
+    import threading
+
+    from banknoteai import android_bridge as bridge
+
+    results = queue.Queue()
+
+    def done(photos_, problem):
+        results.put((photos_, problem, threading.current_thread()))
+
+    def too_large():
+        raise photos.PhotoProblem(photos.TOO_LARGE)
+
+    def broken():
+        raise RuntimeError("java.io.FileNotFoundException: content://secret")
+    bridge.read_in_background(lambda: [b"1"], done, "At most two photos: the first two are used.")
+    read, problem, thread = results.get(timeout=5)
+    assert read == [b"1"] and problem.startswith("At most two") and thread is not threading.current_thread()
+    bridge.read_in_background(too_large, done)
+    assert results.get(timeout=5)[:2] == ([], photos.TOO_LARGE)
+    bridge.read_in_background(broken, done)
+    assert results.get(timeout=5)[:2] == ([], "The photo could not be read.")
+
+
+def test_the_verifier_of_an_unfinished_sign_in_runs_out(tmp_path, monkeypatch):
+    from banknoteai import storage as module
+
+    storage = Storage(str(tmp_path))
+    storage.verifier = "v1"
+    now = module.time.time()
+    monkeypatch.setattr(module.time, "time", lambda: now + module.VERIFIER_LIFETIME - 5)
+    assert storage.verifier == "v1"
+    monkeypatch.setattr(module.time, "time", lambda: now + module.VERIFIER_LIFETIME + 5)
+    assert storage.verifier is None
+
+
+def test_what_became_of_an_action_whose_answer_was_lost():
+    def view(*messages, phase="describe"):
+        return {"phase": phase, "messages": [{"role": r, "text": t} for r, t in messages]}
+    hello, note = ("assistant", "Hello"), ("user", "a  red note ")
+    outcome = chatlogic.turn_outcome
+    assert outcome(view(hello), [], "describe", "a red note") == "missing"
+    assert outcome(view(hello, note), [], "describe", "a red note") == "taken"
+    assert outcome(view(hello, note, hello), [], "describe", "a red note") == "answered"
+    assert outcome(view(hello, note, hello), ["a red note"], "describe", "a red note") == "missing"
+    assert outcome(view(hello, ("user", "Coin"), hello, phase="choose_era"), [], "choose_kind") == "answered"
+    assert outcome(view(hello, phase="choose_kind"), [], "choose_kind") == "missing"
+
+
+def test_the_tests_use_the_package_versions_of_the_apk():
+    import re
+    from importlib.metadata import version
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    [line] = re.findall(r"^requirements = (.*)$", (root / "buildozer.spec").read_text(encoding="utf-8"), re.M)
+    apk = dict(p.split("==") for p in line.split(",") if "==" in p)
+    assert {p for p in line.split(",") if "==" not in p} == {"python3", "pillow", "pyjnius", "android"}  # recipes
+    dev = dict(p.split("==") for p in (root / "requirements-dev.txt").read_text().splitlines() if "==" in p)
+    shared = set(apk) & set(dev)
+    assert {"kivy", "requests", "urllib3", "certifi", "charset-normalizer", "idna", "tzdata"} <= shared
+    assert all(apk[name] == dev[name] == version(name) for name in shared) and dev["pillow"] == version("pillow")
+
+
 def test_the_token_and_verifier_are_kept_in_one_private_file(tmp_path):
     storage = Storage(str(tmp_path))
     assert storage.get() is None and storage.verifier is None

@@ -20,11 +20,14 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import webbrowser
 from collections.abc import Callable
 
 from kivy.utils import platform
+
+from banknoteai.photos import MAX_SOURCE_BYTES, TOO_LARGE, PhotoProblem
 
 log = logging.getLogger(__name__)
 ANDROID = platform == "android"
@@ -211,6 +214,7 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
     if not ANDROID:
         done([], "There is no camera here.")
         return
+    entry = None
     try:  # pragma: no cover - phone only
         activity = PythonActivity.mActivity
         name = f"banknoteai-{time.time_ns()}.jpg"
@@ -219,7 +223,8 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         values.put(MediaColumns.MIME_TYPE, "image/jpeg")
         values.put(MediaColumns.RELATIVE_PATH, "Pictures/BanknoteAI")
         uri = activity.getContentResolver().insert(ImagesMedia.EXTERNAL_CONTENT_URI, values)
-        remember_camera_entry(_private_dir(), uri.toString(), name)
+        entry = (uri.toString(), name)
+        remember_camera_entry(_private_dir(), *entry)
         intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cast("android.os.Parcelable", uri))
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -227,8 +232,9 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         activity.startActivityForResult(intent, CAMERA_REQUEST)
     except Exception as error:  # pragma: no cover - no camera app, ...
         log.warning("camera failed: %s", type(error).__name__)
-        clean_leftovers(_private_dir(), _cache_dir(), _delete_camera_entry)  # the empty entry, if one was made
         _pending.pop(CAMERA_REQUEST, None)
+        if entry is not None:  # only the empty entry just made: an earlier photo may still be being read
+            _discard_camera_entry(*entry)
         done([], "The camera could not be opened.")
 
 
@@ -254,19 +260,38 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 
         done([], "The photos could not be opened.")
 
 
+def read_in_background(read: Callable[[], list[bytes]], done: Callable[[list[bytes], str | None], None],
+                       problem: str | None = None) -> None:
+    """done(read(), problem) on a thread of its own: a photo that is only in the cloud is downloaded while it is
+    read, which would freeze Android's main thread. (pyjnius detaches the thread from Java when it ends.)"""
+    def work():
+        try:
+            photos, said = read(), problem
+        except PhotoProblem as error:
+            photos, said = [], str(error)
+        except Exception as error:
+            log.warning("reading a photo failed: %s", type(error).__name__)
+            photos, said = [], "The photo could not be read."
+        done(photos, said)
+    threading.Thread(target=work, daemon=True).start()
+
+
 def _activity_result(request: int, result: int, intent) -> None:  # pragma: no cover - phone only
+    """Android calls this on its main thread: only the photos' addresses are taken here (the permission to read them
+    lasts as long as the activity), the files are read in the background."""
     if request not in _pending:
         return
     done, camera = _pending.pop(request)
     try:
         if request == CAMERA_REQUEST:
             uri, name = camera
-            try:
-                photos = [_read(uri)] if result == RESULT_OK else []
-            finally:
-                _delete_camera_entry(uri.toString(), name)  # not kept in the gallery
-                forget_camera_entry(_private_dir(), uri.toString())
-            done(photos, None)
+
+            def camera_photo():
+                try:
+                    return [_read(uri)] if result == RESULT_OK else []
+                finally:
+                    _discard_camera_entry(uri.toString(), name)  # not kept in the gallery
+            read_in_background(camera_photo, done)
             return
         if result != RESULT_OK or intent is None:
             done([], None)
@@ -277,8 +302,8 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
             uris = [clip.getItemAt(i).getUri() for i in range(clip.getItemCount())]
         elif intent.getData() is not None:
             uris = [intent.getData()]
-        done([_read(uri) for uri in uris[:2]], "At most two photos: the first two are used." if len(uris) > 2
-             else None)
+        read_in_background(lambda: [_read(uri) for uri in uris[:2]], done,
+                           "At most two photos: the first two are used." if len(uris) > 2 else None)
     except Exception as error:
         log.warning("reading a photo failed: %s", type(error).__name__)
         done([], "The photo could not be read.")
@@ -298,6 +323,8 @@ def _read(uri) -> bytes:  # pragma: no cover - phone only
                 out.close()
         finally:
             stream.close()
+        if os.path.getsize(path) > MAX_SOURCE_BYTES:
+            raise PhotoProblem(TOO_LARGE)
         with open(path, "rb") as file:
             return file.read()
     finally:
@@ -308,6 +335,7 @@ def _read(uri) -> bytes:  # pragma: no cover - phone only
 # --- Leftovers of a camera photo after Android closed the app ------------------------------------------------------------
 # Plain Python (the tests check it on a computer); the phone gives the private folders and the MediaStore deletion.
 CAMERA_RECORD = "camera-entries.json"  # in the app's private files: the entries made for the camera, not yet deleted
+_record = threading.Lock()  # the record is changed by the screen's thread and by the one that reads a photo
 TEMPORARY = re.compile(r"photo-\d+\.tmp")  # _read's copies in the app's private cache
 
 
@@ -334,11 +362,13 @@ def _write_camera_entries(directory: str, entries: list[dict]) -> None:
 
 def remember_camera_entry(directory: str, uri: str, name: str) -> None:
     """Before the camera opens: the entry made for it, so it can still be deleted if the app is closed meanwhile."""
-    _write_camera_entries(directory, camera_entries(directory) + [{"uri": uri, "name": name}])
+    with _record:
+        _write_camera_entries(directory, camera_entries(directory) + [{"uri": uri, "name": name}])
 
 
 def forget_camera_entry(directory: str, uri: str) -> None:
-    _write_camera_entries(directory, [e for e in camera_entries(directory) if e["uri"] != uri])
+    with _record:
+        _write_camera_entries(directory, [e for e in camera_entries(directory) if e["uri"] != uri])
 
 
 def clean_leftovers(directory: str, cache: str, delete_entry: Callable[[str, str], None]) -> None:
@@ -370,6 +400,16 @@ def _private_dir() -> str:  # pragma: no cover - phone only
 
 def _cache_dir() -> str:  # pragma: no cover - phone only
     return PythonActivity.mActivity.getCacheDir().getAbsolutePath()
+
+
+def _discard_camera_entry(uri: str, name: str) -> None:  # pragma: no cover - phone only
+    """Deletes the entry and its note; if Android refuses now, the note stays and the next start tries again."""
+    try:
+        _delete_camera_entry(uri, name)
+    except Exception as error:
+        log.warning("removing the camera photo failed: %s", type(error).__name__)
+        return
+    forget_camera_entry(_private_dir(), uri)
 
 
 def _delete_camera_entry(uri: str, name: str) -> None:  # pragma: no cover - phone only

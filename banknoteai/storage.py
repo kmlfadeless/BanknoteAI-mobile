@@ -1,11 +1,15 @@
 """What the app keeps on the phone, in its private storage: the sign-in token, the customer's timezone (to show times
-right away) and, during a sign-in, the verifier (the browser may take long enough for Android to close the app)."""
+right away) and, during a sign-in, the verifier (the browser may take long enough for Android to close the app; it is
+of no use once the website no longer accepts that sign-in: VERIFIER_LIFETIME)."""
 
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
+
+VERIFIER_LIFETIME = 15 * 60  # seconds: the website gives a sign-in 10 minutes in the browser, then its code 2
 
 
 class Storage:
@@ -21,13 +25,14 @@ class Storage:
         except (OSError, ValueError):
             return {}
 
-    def _write(self, key: str, value) -> None:
+    def _write(self, **values) -> None:
         with self._lock:
             data = self._read()
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
+            for key, value in values.items():
+                if value is None:
+                    data.pop(key, None)
+                else:
+                    data[key] = value
             os.makedirs(os.path.dirname(self._path), exist_ok=True)
             temporary = self._path + ".tmp"
             with open(temporary, "w", encoding="utf-8") as file:
@@ -39,15 +44,20 @@ class Storage:
         return self._read().get("token")
 
     def set(self, token: str | None) -> None:
-        self._write("token", token)
+        self._write(token=token)
 
     @property
     def verifier(self) -> str | None:
-        return self._read().get("verifier")
+        """The verifier of the browser sign-in under way; None when there is none or it has run out."""
+        data = self._read()
+        started = data.get("verifier_at")
+        if not isinstance(started, (int, float)) or not 0 <= time.time() - started < VERIFIER_LIFETIME:
+            return None
+        return data.get("verifier")
 
     @verifier.setter
     def verifier(self, value: str | None) -> None:
-        self._write("verifier", value)
+        self._write(verifier=value, verifier_at=None if value is None else time.time())
 
     @property
     def timezone(self) -> str | None:
@@ -55,4 +65,4 @@ class Storage:
 
     @timezone.setter
     def timezone(self, value: str | None) -> None:
-        self._write("timezone", value)
+        self._write(timezone=value)

@@ -5,6 +5,8 @@ the gallery, and the text box."""
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -20,22 +22,50 @@ from kivy.uix.textinput import TextInput
 
 from banknoteai import android_bridge
 from banknoteai.api import REFUSALS
-from banknoteai.chatlogic import (KINDS, PERIODS, active_picker, controls, delete_choices, facts, last_list_index,
-                                  mine_text, send_label, usage_line, WANTS)
+from banknoteai.chatlogic import (KINDS, PERIODS, WANTS, active_picker, controls, customer_messages, delete_choices,
+                                  facts, last_list_index, mine_text, plain, send_label, turn_outcome, usage_line)
 from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import escape, link, to_markup
 from banknoteai.photos import PhotoProblem, prepare
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GOLD_PALE, GREEN, GREEN_SOFT, HISTORY_TINT, INK, MUTED,
                                    AppButton, Card,
-                                   Column, IconButton, Picture, Row, Text, dialog, message, numista_button,
+                                   Column, IconButton, Picture, Row, Text, Title, dialog, message, numista_button,
                                    open_photo, picture_from_bytes, run, small_copy, while_current)
 
 MAX_MESSAGE = 2000
+# After a lost answer (ChatScreen.reconcile): the server is asked every few seconds, for as long as an answer may take,
+# then only when the customer asks for it.
+LOOK_EVERY = 3  # seconds
+LOOK_FOR = 180
+LOOK_TRIES = 3  # without a connection
+CHECKING = "The connection was interrupted. Checking your chat…"
 BACK_LABELS = {"chats": "Chats", "found": "Found", "photos": "Photos"}  # where the chat's Back button returns
 
 
 def _api():
     return App.get_running_app().api
+
+
+@dataclass
+class Turn:
+    """One action sent to the assistant: what is needed to show its answer or, if that is lost, to find out what
+    became of it."""
+
+    chat_id: str
+    generation: int  # the opening of the chat it was sent from
+    phase: str | None  # the step then
+    asked: list[str]  # the customer's messages before it, as the server has them
+    sent: Card  # the customer's message on the screen
+    user_text: str
+    done: Callable | None = None
+    draft: str = ""
+    photos: list[bytes] = field(default_factory=list)
+    origin: tuple | None = None  # (button, its message, its place): put back if the action was not carried out
+    error: Exception | None = None
+    unsure: bool = False  # the server may have carried it out (else it refused it or broke it off)
+    looked_since: float = 0
+    failures: int = 0  # looks without a connection, in a row
+    quiet: bool = False  # one look has already found no answer and nothing running
 
 
 def problem_text(error: Exception) -> str:
@@ -123,6 +153,7 @@ class Details(Column):
         self.screen, self.number, self.revision = screen, number, revision
         self.chat_id = screen.chat_id if screen is not None else ""  # the chat this list belongs to
         self.loaded, self.loading = known is not None, False
+        self.figures = self.figures_problem = None
         self.toggle = AppButton("More details", self.flip, kind="secondary", height=36)
         self.content = Column(spacing=4)
         self.add_widget(self.toggle)
@@ -179,17 +210,35 @@ class Details(Column):
     def ask_figures(self, label: str):
         button = self.figures
         button.disabled, button.text = True, "Asking the catalog…"
+        self.drop_figures_problem()
 
         def got(data):
+            if button.parent is not self.content:
+                return  # a newer list came meanwhile: the number asked about now means another item
             index = self.content.children.index(button)
             self.content.remove_widget(button)
             self.content.add_widget(Text(markup_text=f"[b]{escape(label)}:[/b] {escape(str(data.get('figures')))}"),
                                     index=index)
 
         def failed(error):
-            button.disabled, button.text = False, f"Show {label.lower()} ({error})"
+            if button.parent is not self.content:
+                return
+            button.disabled, button.text = False, f"Show {label.lower()}"
+            self.figures_problem = Text(f"Could not get them: {error}", color=DANGER, size=13)
+            self.content.add_widget(self.figures_problem, index=self.content.children.index(button))
         chat_id, number, revision = self.chat_id, self.number, self.revision
         self.screen.call(lambda: _api().figures(chat_id, number, revision), got, failed)
+
+    def drop_figures_problem(self):
+        if self.figures_problem is not None:
+            self.content.remove_widget(self.figures_problem)
+            self.figures_problem = None
+
+    def lock(self):
+        """A newer list came: this one's numbers now mean its items. What is shown stays readable."""
+        if self.figures is not None and self.figures.parent is self.content:
+            self.content.remove_widget(self.figures)
+        self.drop_figures_problem()
 
 
 class ItemCard(Card):
@@ -200,7 +249,7 @@ class ItemCard(Card):
         self.screen, self.picker, self.item = screen, picker, item
         self.number = item.get("number")
         self.mine = False
-        self.not_mine = False  # "This is not mine" was pressed
+        self.not_mine = False  # "Not this one" was pressed
         self.about = None
         self.pictures = pictures_row(item.get("images") or [], item.get("links"), item.get("fallbacks"),
                                      credit_gone=self.drop_credits)
@@ -230,7 +279,6 @@ class ItemCard(Card):
             if picker.get("not_mine_button"):
                 buttons.append(AppButton(picker.get("not_mine_label") or "Not this one", self.reject,
                                          kind="secondary", height=44))
-            self.history_button = self.buy_button = None
             if item.get("history_available") and not saving:
                 self.history_button = AppButton("History", lambda: self.ask("history"), kind="choice", height=44)
                 buttons.append(self.history_button)
@@ -246,7 +294,7 @@ class ItemCard(Card):
             if item.get("checkable"):
                 button = AppButton("Check in catalog", lambda: screen.post(
                     lambda chat_id: _api().verify(chat_id, self.number, picker.get("revision")),
-                    f"Check number {self.number} in the catalog", list_action=True), height=40)
+                    f"Check number {self.number} in the catalog"), height=40)
                 self.add_widget(button)
                 self.actions.append(button)
 
@@ -280,12 +328,12 @@ class ItemCard(Card):
     def choose(self):
         text, saving = mine_text(self.picker, self.number, self.screen.kind)
         self.screen.post(lambda chat_id: _api().mark_mine(chat_id, self.number, self.picker.get("revision")),
-                         text, done=lambda: self.screen.mark_mine([self.number], keep=saving), list_action=True)
+                         text, done=lambda: self.screen.mark_mine([self.number], keep=saving))
 
     def reject(self):
         self.screen.post(lambda chat_id: _api().not_mine(chat_id, self.number, self.picker.get("revision")),
                          f"This is not my {self.screen.kind or 'item'}",
-                         done=lambda: self.screen.mark_not_mine([self.number]), list_action=True)
+                         done=lambda: self.screen.mark_not_mine([self.number]))
 
     def ask(self, goal: str):
         """History or Where to buy: the request goes to the assistant (a chat turn); it decides how to answer."""
@@ -345,9 +393,7 @@ class ItemCard(Card):
     def lock(self):
         for widget in self.actions:
             if isinstance(widget, Details) and widget.loaded:
-                figures = getattr(widget, "figures", None)
-                if figures is not None and figures.parent is widget.content:
-                    widget.content.remove_widget(figures)  # its numbers now mean the newer list
+                widget.lock()
                 continue  # opened details stay readable
             self.remove_widget(widget)
         self.actions = []
@@ -383,8 +429,8 @@ class PickerView(Column):
         self.more = None
         if active and picker.get("more_search"):
             self.more = AppButton("One more search", lambda: screen.post(
-                lambda chat_id: _api().more_search(chat_id, picker.get("revision")), "One more search, please",
-                list_action=True), kind="secondary", height=40)
+                lambda chat_id: _api().more_search(chat_id, picker.get("revision")), "One more search, please"),
+                kind="secondary", height=40)
             self.add_widget(self.more)
 
     def lock(self):
@@ -492,13 +538,14 @@ def cards_view(view: dict) -> Column:
 
 
 class Working(Card):
-    """While a request runs: the step the assistant is on (asked about once a second), the steps done, the
-    seconds so far."""
+    """While a request runs: the step the assistant is on (asked about once a second; ask=False: only what show()
+    is given), the steps done, the seconds so far."""
 
-    def __init__(self, chat_id: str):
+    def __init__(self, chat_id: str, text: str = "Working on it…", ask: bool = True):
         super().__init__(background=GOLD_PALE)
-        self.chat_id, self.started, self.asking, self.stopped = chat_id, time.monotonic(), False, False
-        self.now = Text("Working on it…", bold=True)
+        self.chat_id, self.started, self.ask = chat_id, time.monotonic(), ask
+        self.asking = self.stopped = False
+        self.now = Text(text, bold=True)
         self.done = Text("", color=MUTED, size=13)
         self.add_widget(self.now)
         self.add_widget(self.done)
@@ -508,7 +555,7 @@ class Working(Card):
         if self.stopped:
             return False
         seconds = int(time.monotonic() - self.started)
-        if not self.asking:
+        if self.ask and not self.asking:
             self.asking = True
             run(lambda: _api().progress(self.chat_id), self.show, lambda _e: setattr(self, "asking", False))
         self.now.text = self.now.text.split("  ·  ")[0] + (f"  ·  {seconds} s" if seconds >= 2 else "")
@@ -538,7 +585,8 @@ class ChatScreen(Screen):
         self.photo_offered = self.photos_available = self.store_photos = False
         self.found_count = 0
         self.waiting = False
-        self.wants: dict = {}  # ticked at the start of this chat: {"history": bool, "buy": bool} (from the server)
+        self.loaded = False  # the chat's messages and step are known: only then can anything be sent
+        self.asked: list[str] = []  # the customer's messages in this chat, as the server has them
         self.want_boxes: dict = {}  # the tickboxes above Banknote / Coin, while they are shown
         self.pickers: list[PickerView] = []
         self.photos: list[bytes] = []
@@ -549,13 +597,13 @@ class ChatScreen(Screen):
         self.working: Working | None = None
         self.pending: set[str] = set()  # chats with an answer still on its way (asked before they were left)
         self.drafts: dict[str, str] = {}  # text typed but not sent, per chat
+        self.unresolved: dict[str, Turn] = {}  # per chat, an action whose outcome is not known yet (reconcile)
 
         layout = BoxLayout(orientation="vertical", padding=(dp(10), dp(8)), spacing=dp(6))
         head = Row(height=52)
         self.back_button = IconButton("back", "Chats", lambda: App.get_running_app().back(), width=60, height=52)
         head.add_widget(self.back_button)
-        self.title = Text("", bold=True, color=GREEN)
-        self.title.size_hint_y, self.title.valign = 1, "middle"
+        self.title = Title()
         head.add_widget(self.title)
         head.add_widget(IconButton("delete", "Delete", self.delete, kind="danger_soft", width=60, height=52))
         layout.add_widget(head)
@@ -586,9 +634,7 @@ class ChatScreen(Screen):
         """The chat is left (another chat, another page): its answers still on their way are dropped, its progress is
         no longer asked about, and the text typed in it is kept for when it is opened again."""
         self.generation += 1
-        if self.working is not None:
-            self.working.stop()
-            self.working = None
+        self.stop_working()
         self.waiting = False
         if self.chat_id:
             self.drafts[self.chat_id] = self.input.text
@@ -596,12 +642,20 @@ class ChatScreen(Screen):
     def reset(self):
         """Signed out or another account: nothing of the chat stays (messages, chosen photos, typed text)."""
         self.leave()
-        self.chat_id, self.title.text, self.input.text = "", "", ""
+        self.chat_id, self.input.text = "", ""
+        self.empty()
+        self.pending.clear()
+        self.unresolved.clear()
+        self.drafts.clear()
+
+    def empty(self):
+        """No chat is shown: nothing of the last one stays, and nothing can be sent until one is loaded."""
+        self.loaded, self.phase, self.title.full = False, None, ""
         self.messages.clear_widgets()
         self.buttons.clear_widgets()
         self.pickers, self.photos, self.photo_problem = [], [], ""
-        self.pending.clear()
-        self.drafts.clear()
+        self.composer.disabled = True
+        self.update_send()
 
     # --- Opening a chat ---------------------------------------------------------------------------------------------
     def open(self, chat_id: str = "", notice: str = "", draft: str = "", **_kwargs):
@@ -613,12 +667,21 @@ class ChatScreen(Screen):
             self.chat_id = chat_id
         chat_id = self.chat_id
         self.input.text = self.drafts.pop(chat_id, "") or draft
-        self.messages.clear_widgets()
-        self.buttons.clear_widgets()
-        self.pickers, self.photos, self.photo_problem = [], [], ""
-        self.title.text = ""
+        self.empty()
         self.messages.add_widget(Text("Loading…", color=MUTED))
-        self.call(lambda: _api().chat(chat_id), lambda view: self.show_view(view, notice), self.failed_to_open)
+        self.call(lambda: _api().chat(chat_id), lambda view: self.opened(view, notice), self.failed_to_open)
+
+    def opened(self, view: dict, notice: str = ""):
+        turn = self.unresolved.get(self.chat_id)
+        if turn is not None and (not turn.unsure or self.outcome(turn, view) == "answered"):
+            self.settle(turn, view)
+            return
+        self.show_view(view, notice)
+        if turn is not None:
+            self.reconcile(turn)
+        elif self.chat_id in self.pending:  # asked before the chat was left: wait for it, then load the chat again
+            self.hold()
+            self.show_working(Working(self.chat_id))
 
     def refresh(self, chat_id: str, notice: str = "", draft: str = ""):
         """An answer for a chat that was left came: the chat is loaded again if it is on the screen (it then shows
@@ -629,18 +692,19 @@ class ChatScreen(Screen):
             self.drafts[chat_id] = draft
 
     def failed_to_open(self, error: Exception):
-        self.messages.clear_widgets()
+        self.empty()
         self.messages.add_widget(Text(str(error), color=DANGER))
         self.messages.add_widget(AppButton("Try again", lambda: self.open(), kind="secondary"))
 
     def show_view(self, view: dict, notice: str = ""):
         self.messages.clear_widgets()
-        self.title.text = escape(view.get("title") or "New chat")
+        self.pickers, self.loaded = [], True
+        self.title.full = view.get("title") or "New chat"
         self.kind, self.found_count = view.get("kind"), view.get("found_count") or 0
         self.photos_available, self.store_photos = bool(view.get("photos")), bool(view.get("store_photos"))
-        self.wants = view.get("wants") or {}
         self.photo_offered = bool(view.get("photo_offered"))
         messages = view.get("messages") or []
+        self.asked = customer_messages(messages)
         last = last_list_index(messages)
         for i, shown in enumerate(messages):
             self.add_message(shown, i == last and active_picker(shown, view.get("phase")))
@@ -653,13 +717,6 @@ class ChatScreen(Screen):
         self.show_phase(view.get("phase"))
         if notice:
             self.messages.add_widget(self.bubble("assistant", notice, error=True))
-        if self.chat_id in self.pending:  # asked before the chat was left: wait for it, then load the chat again
-            self.waiting = True
-            self.buttons.clear_widgets()
-            self.composer.disabled = True
-            self.update_send()
-            self.working = Working(self.chat_id)
-            self.messages.add_widget(self.working)
         self.to_bottom()
 
     # --- Messages ---------------------------------------------------------------------------------------------------
@@ -760,9 +817,7 @@ class ChatScreen(Screen):
             self.buttons.add_widget(row)
         if shown.photo_panel:
             self.buttons.add_widget(self.photo_panel())
-        self.composer.opacity = 1 if shown.composer else 0
-        self.composer.disabled = not shown.composer
-        self.composer.height = dp(64) if shown.composer else 0
+        self.composer.show(shown.composer)
         self.input.disabled = not shown.composer_enabled
         self.input.hint_text = ("Take or choose a photo above, then send it" if shown.photo_panel
                                 else "Describe the banknote or coin…")
@@ -780,7 +835,7 @@ class ChatScreen(Screen):
             self.send_button.text = "Send"
             self.send_button.paint("primary")
             self.send_button.width = dp(80)
-            self.send_button.disabled = False
+            self.send_button.disabled = self.waiting or not self.loaded
 
     def submit(self) -> None:
         """The Send button: the chosen photos in the upload step, otherwise the typed text."""
@@ -800,8 +855,8 @@ class ChatScreen(Screen):
         """The assistant asked before showing unclear results: they can be shown at once (no new catalog request).
         The label says what is skipped: "Continue without another photo" or "Skip this question and show results"."""
         label = label or "Skip this question and show results"
-        button = AppButton(label, lambda: (after.remove_widget(button), self.post(
-            lambda chat_id: _api().show_held(chat_id), label)), kind="secondary", height=40)
+        button = AppButton(label, lambda: self.post(lambda chat_id: _api().show_held(chat_id), label, origin=button),
+                           kind="secondary", height=40)
         after.add_widget(button)
 
     def apply_goals(self, goals: dict | None) -> None:
@@ -891,9 +946,12 @@ class ChatScreen(Screen):
                     issue = str(error)
             return prepared, issue
 
+        def stale() -> bool:  # the chat was left meanwhile: not offered in another one
+            return generation is not None and generation != self.generation
+
         def show(result):
-            if generation is not None and generation != self.generation:
-                return  # the chat was left meanwhile: not offered in another one
+            if stale():
+                return
             prepared, issue = result
             for data in prepared:
                 if len(self.photos) >= MAX_PHOTOS:
@@ -903,7 +961,7 @@ class ChatScreen(Screen):
             self.photo_problem = issue or ""
             if self.phase == "await_photos":
                 self.show_phase(self.phase)
-        Clock.schedule_once(lambda _dt: run(ready, show), 0)
+        Clock.schedule_once(lambda _dt: stale() or run(ready, show), 0)
 
     def remove_photo(self, index: int):
         del self.photos[index]
@@ -922,101 +980,228 @@ class ChatScreen(Screen):
             self.photos = []
             self.photo_problem = ""
         self.post(lambda chat_id: _api().submit_photos(chat_id, photos),
-                  "1 photo" if len(photos) == 1 else f"{len(photos)} photos", done=sent, extra=thumbs)
+                  "1 photo" if len(photos) == 1 else f"{len(photos)} photos", done=sent, extra=thumbs,
+                  photos=photos)
 
     # --- Sending ----------------------------------------------------------------------------------------------------
     def send(self):
         text = self.input.text.strip()[:MAX_MESSAGE]
-        if not text or self.waiting:
+        if not text or self.waiting or not self.loaded:
             return
         self.input.text = ""
         self.post(lambda chat_id: _api().send(chat_id, text), text, draft=text)
 
-    def post(self, action, user_text: str, done=None, extra=None, list_action: bool = False, draft: str = ""):
+    def post(self, action, user_text: str, done=None, extra=None, draft: str = "", photos=(), origin=None) -> bool:
         """action(chat_id): the call, for the chat on the screen now (its id is taken here, not when the call runs).
-        The question's buttons go away at once; the reply decides what comes next. One request at a time.
-        list_action: a button of a result list (it names the list's revision): when the server says the step no
-        longer fits (409, e.g. a newer list), the chat is loaded again with its message. draft: the typed text, put
-        back in the text box if it could not be sent."""
-        if self.waiting:
-            return
-        chat_id, generation = self.chat_id, self.generation
+        The question's buttons go away at once; the reply decides what comes next. One request at a time: False if
+        one is still running (or the chat is not loaded), and then nothing changes. draft, photos: what was typed or
+        chosen, given back if the server did not take it. origin: a button in a message that goes with the action."""
+        if self.waiting or not self.loaded:
+            return False
+        sent = self.bubble("user", user_text)
+        if extra is not None:
+            sent.add_widget(extra)
+        turn = Turn(self.chat_id, self.generation, self.phase, list(self.asked), sent, user_text, done, draft,
+                    list(photos))
+        if origin is not None and origin.parent is not None:
+            turn.origin = (origin, origin.parent, origin.parent.children.index(origin))
+            origin.parent.remove_widget(origin)
+        self.hold()
+        self.messages.add_widget(sent)
+        self.show_working(Working(turn.chat_id))
+        self.pending.add(turn.chat_id)
+        self.to_bottom()
+        run(lambda: action(turn.chat_id), lambda data: self.answered(turn, data),
+            lambda error: self.not_answered(turn, error))
+        return True
+
+    def hold(self) -> None:
+        """One request at a time: no buttons and no text box until its outcome is known."""
         self.waiting = True
         self.buttons.clear_widgets()
         self.composer.disabled = True
         self.update_send()  # "Sending…" in the upload step
-        sent = self.bubble("user", user_text)
-        if extra is not None:
-            sent.add_widget(extra)
-        self.messages.add_widget(sent)
-        self.working = working = Working(chat_id)
+
+    def show_working(self, working: Working) -> None:
+        self.stop_working()
+        self.working = working
         self.messages.add_widget(working)
-        self.pending.add(chat_id)
+
+    def stop_working(self) -> None:
+        if self.working is not None:
+            self.working.stop()
+            self.working = None
+
+    def is_shown(self, turn: Turn) -> bool:
+        """Its request has ended: whether the chat is still on the screen as it was when the request was sent."""
+        self.pending.discard(turn.chat_id)
+        if turn.generation != self.generation:
+            return False
+        self.stop_working()
+        return True
+
+    def answered(self, turn: Turn, data: dict) -> None:
+        if not self.is_shown(turn):
+            self.refresh(turn.chat_id)  # the chat was left meanwhile: loaded again if it is on the screen
+            return
+        self.waiting = False
+        if data.get("user_text"):  # what the photos were read as, above their thumbnails
+            turn.sent.text.text, turn.sent.text.links = to_markup(data["user_text"])
+        self.asked.append(plain(data.get("user_text") or turn.user_text))
+        self.photo_offered = bool(data.get("photo_offered"))
+        messages = data.get("messages") or []
+        if any(m.get("picker") for m in messages):
+            self.lock_pickers()
+        self.kind = data.get("kind") or self.kind
+        added = [self.add_message(m, active_picker(m, data.get("phase"))) for m in messages]
+        last = added[-1] if added else None
+        if data.get("held") and last is not None:
+            self.show_held_button(last, data.get("held_label"))
+        if data.get("more_search") and not any(m.get("picker") for m in messages) and last is not None:
+            more = AppButton("One more search", lambda: self.post(
+                lambda chat_id: _api().more_search(chat_id), "One more search, please", origin=more),
+                kind="secondary", height=40)
+            last.add_widget(more)
+        line = usage_line((data.get("usage") or {}).get("message"))
+        if line and last is not None:
+            last.add_widget(Text(line, size=12, color=MUTED))
+        if turn.done is not None:
+            turn.done()
+        self.mark_mine(data.get("mine") or [])
+        self.mark_not_mine(data.get("not_mine") or [])
+        self.found_count = data.get("found_count", self.found_count)
+        if data.get("chat_title"):
+            self.title.full = data["chat_title"]
+        self.apply_goals(data.get("goals"))
+        self.show_phase(data.get("phase"))
+        if added:  # what the customer asked for with a button (offers, history) comes into view
+            asked = next((w for w, m in zip(added, messages) if m.get("offers") or m.get("history")), added[0])
+            Clock.schedule_once(lambda _dt: self.scroll.scroll_to(asked, padding=dp(8), animate=False), 0.15)
+
+    def not_answered(self, turn: Turn, error: Exception) -> None:
+        """Refused before anything happened, or never sent: the question is still open, its buttons come back.
+        Otherwise the chat here may be behind the server's: its answer was lost (the server finishes a turn whether
+        or not the app still waits), the step no longer fits (409: a newer list, a step already done) or the turn
+        broke off (5xx). Then the chat is brought up to date before anything can be sent again."""
+        shown, turn.error = self.is_shown(turn), error
+        status, turn.unsure = getattr(error, "status", 0), getattr(error, "unsure", False)
+        if turn.unsure or status == 409 or status >= 500:
+            self.unresolved[turn.chat_id] = turn
+            if shown:
+                self.reconcile(turn)
+            else:
+                self.refresh(turn.chat_id)  # now if it is on the screen, otherwise when it is opened again
+            return
+        if not shown:
+            self.refresh(turn.chat_id, notice=problem_text(error), draft=turn.draft)
+            return
+        self.waiting = False
+        self.give_back(turn.draft)
+        if turn.origin is not None:
+            button, message_, index = turn.origin
+            message_.add_widget(button, index=index)
+        if turn.photos:
+            self.messages.remove_widget(turn.sent)  # the photos stay chosen for another try
+        self.show_phase(self.phase)
+        self.messages.add_widget(self.bubble("assistant", problem_text(error), error=True))
         self.to_bottom()
 
-        def current(notice: str = "") -> bool:
-            """Whether the answer is for the chat as it is on the screen; if the chat was left meanwhile, it is loaded
-            again when it is on the screen (with notice), and the answer is not drawn here."""
-            self.pending.discard(chat_id)
-            working.stop()
-            if generation == self.generation:
-                self.working = None
-                return True
-            self.refresh(chat_id, notice=notice, draft=draft)
-            return False
+    def give_back(self, draft: str) -> None:
+        if draft and not self.input.text.strip():
+            self.input.text = draft  # sent again in a moment, not lost
 
-        def answered(data: dict):
-            if not current():
-                return
-            self.waiting = False
-            if data.get("user_text"):  # what the photos were read as, above their thumbnails
-                sent.text.text, sent.text.links = to_markup(data["user_text"])
-            self.photo_offered = bool(data.get("photo_offered"))
-            messages = data.get("messages") or []
-            if any(m.get("picker") for m in messages):
-                self.lock_pickers()
-            self.kind = data.get("kind") or self.kind
-            self.wants = data.get("wants") or self.wants
-            added = [self.add_message(m, active_picker(m, data.get("phase"))) for m in messages]
-            last = added[-1] if added else None
-            if data.get("held") and last is not None:
-                self.show_held_button(last, data.get("held_label"))
-            if data.get("more_search") and not any(m.get("picker") for m in messages) and last is not None:
-                more = AppButton("One more search", lambda: (last.remove_widget(more), self.post(
-                    lambda chat_id: _api().more_search(chat_id), "One more search, please")), kind="secondary",
-                    height=40)
-                last.add_widget(more)
-            line = usage_line((data.get("usage") or {}).get("message"))
-            if line and last is not None:
-                last.add_widget(Text(line, size=12, color=MUTED))
-            if done is not None:
-                done()
-            self.mark_mine(data.get("mine") or [])
-            self.mark_not_mine(data.get("not_mine") or [])
-            self.found_count = data.get("found_count", self.found_count)
-            if data.get("chat_title"):
-                self.title.text = escape(data["chat_title"])
-            self.apply_goals(data.get("goals"))
-            self.show_phase(data.get("phase"))
-            if added:  # what the customer asked for with a button (offers, history) comes into view
-                asked = next((w for w, m in zip(added, messages) if m.get("offers") or m.get("history")), added[0])
-                Clock.schedule_once(lambda _dt: self.scroll.scroll_to(asked, padding=dp(8), animate=False), 0.15)
+    # --- After a lost answer: what the server did -------------------------------------------------------------------
+    # Nothing is ever sent again by itself. While this runs nothing else can be sent in the chat, and the typed text
+    # and the chosen photos are kept in the turn (self.unresolved), also when the chat is left and opened again.
+    def reconcile(self, turn: Turn) -> None:
+        turn.generation, turn.looked_since = self.generation, time.monotonic()
+        turn.failures, turn.quiet = 0, False
+        self.hold()
+        self.show_working(Working(turn.chat_id, CHECKING if turn.unsure else "Updating the chat…", ask=False))
+        self.to_bottom()
+        if turn.unsure:
+            self.look_later(turn)
+        else:
+            self.look(turn)
 
-        def failed(error: Exception):
-            if not current(notice=problem_text(error)):
-                return
+    def look_later(self, turn: Turn) -> None:
+        Clock.schedule_once(lambda _dt: self.look(turn), LOOK_EVERY)
+
+    def look(self, turn: Turn) -> None:
+        """Asks whether the server is still at it, and if not, for the chat as it is now."""
+        if turn.generation != self.generation:
+            return  # the chat was left: it goes on when the chat is opened again
+        chat_id, unsure = turn.chat_id, turn.unsure
+
+        def ask():
+            progress = _api().progress(chat_id) if unsure else {}
+            return progress, None if progress.get("running") else _api().chat(chat_id)
+        self.call(ask, lambda found: self.looked(turn, *found), lambda error: self.look_failed(turn, error))
+
+    def looked(self, turn: Turn, progress: dict, view: dict | None) -> None:
+        turn.failures = 0
+        if view is None:
+            turn.quiet = False
+            self.working.show(progress)
+            if time.monotonic() - turn.looked_since < LOOK_FOR:
+                self.look_later(turn)
+            else:
+                self.offer_to_look(turn, "The assistant is still working on its answer.")
+            return
+        # Without an answer in the chat, once more: a request that has just arrived shows no progress yet.
+        if turn.unsure and not turn.quiet and self.outcome(turn, view) != "answered":
+            turn.quiet = True
+            self.look_later(turn)
+            return
+        self.settle(turn, view)
+
+    def look_failed(self, turn: Turn, error: Exception) -> None:
+        if getattr(error, "status", 0) == 404:  # deleted meanwhile (on the website)
+            self.unresolved.pop(turn.chat_id, None)
             self.waiting = False
-            if draft and not self.input.text.strip():
-                self.input.text = draft  # typed again in a moment, not lost
-            if list_action and getattr(error, "status", 0) == 409:
-                self.open(notice=str(error))  # e.g. a newer list: the chat as it is now, with the server's reason
-                return
-            if extra is not None:
-                self.messages.remove_widget(sent)  # the photos stay chosen for another try
-            self.show_phase(self.phase)  # the buttons come back: the question is still open
-            self.messages.add_widget(self.bubble("assistant", problem_text(error), error=True))
-            self.to_bottom()
-        run(lambda: action(chat_id), answered, failed)
+            self.stop_working()
+            self.failed_to_open(error)
+            return
+        turn.failures += 1
+        if turn.failures < LOOK_TRIES:
+            self.look_later(turn)
+        else:
+            self.offer_to_look(turn, str(error))
+
+    def offer_to_look(self, turn: Turn, why: str) -> None:
+        """Not for ever by itself: from here on when the customer asks for it."""
+        self.stop_working()
+        card = self.bubble("assistant", f"{why} It is not known yet whether your last request was carried out. "
+                                        f"What you wrote or chose is kept.", error=True)
+
+        def again():
+            self.messages.remove_widget(card)
+            self.reconcile(turn)
+        card.add_widget(AppButton("Check again", again, kind="secondary"))
+        self.messages.add_widget(card)
+        self.to_bottom()
+
+    @staticmethod
+    def outcome(turn: Turn, view: dict) -> str:
+        """"answered", "taken" or "missing" (turn_outcome); an action the server refused or broke off counts as
+        missing: what was typed or chosen for it is given back."""
+        return turn_outcome(view, turn.asked, turn.phase, turn.draft) if turn.unsure else "missing"
+
+    def settle(self, turn: Turn, view: dict) -> None:
+        """The chat as the server has it. What it did not take comes back: the text if it never arrived, the photos
+        while the server still waits for them."""
+        outcome = self.outcome(turn, view)
+        self.unresolved.pop(turn.chat_id, None)
+        self.generation += 1  # as when it is opened: answers for the old messages on the screen are dropped
+        self.waiting = False
+        self.stop_working()
+        self.photo_problem = ""
+        self.photos = list(turn.photos) if outcome != "answered" and view.get("phase") == "await_photos" else []
+        notice = {"answered": "", "missing": problem_text(turn.error),
+                  "taken": "The assistant did not answer your last message. Please try again."}[outcome]
+        self.show_view(view, notice)
+        if outcome == "missing":
+            self.give_back(turn.draft)
 
     # --- Deleting ---------------------------------------------------------------------------------------------------
     def delete(self):
@@ -1026,6 +1211,7 @@ class ChatScreen(Screen):
         def deleted(_result):
             App.get_running_app().go("chats")
             self.drafts.pop(chat_id, None)
+            self.unresolved.pop(chat_id, None)
 
         def chosen(value):
             self.call(lambda: _api().delete_chat(chat_id, keep_found=value == "keep"), deleted)
