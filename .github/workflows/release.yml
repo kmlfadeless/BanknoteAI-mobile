@@ -4,6 +4,11 @@ name: Release APK
 # https://banknote.lozhkin.dev/download/banknoteai.apk. Run by hand from the Actions tab, it only builds (the APK is
 # the run's artifact). The build is the same as `make apk`, with the signing values from the secrets. The server side
 # (upload account, forced command, nginx): docs/banknote-app.md#android-app in the infrastructure repository.
+#
+# The build cache (3.5 GB: SDK, NDK, compiled recipes) is optional: without it a release takes about 20 minutes. It is
+# written only by a run by hand on main: GitHub lets a tag read the caches of main but never those of another tag, so a
+# cache saved by a release would be of no use to the next one. Nothing is built just to fill it: GitHub removes a cache
+# after 7 days without use, so a run by hand pays off only before two or more releases within a week.
 on:
   push:
     tags: ["v*"]
@@ -34,12 +39,14 @@ jobs:
             exit 1
           fi
 
-      - name: The SDK, the NDK and the compiled recipes from the last build
-        uses: actions/cache@v6
+      - name: The SDK, the NDK and the compiled recipes from the last build on main
+        id: build-cache
+        uses: actions/cache/restore@v6
         with:
           path: /home/runner/android-build-cache
-          key: android-build-${{ hashFiles('buildozer.spec', 'ci/build.Dockerfile') }}
-          restore-keys: android-build-
+          # Only an exact match, no restore-keys: python-for-android does not rebuild a package it finds in an older
+          # cache, so a changed version in buildozer.spec would be ignored.
+          key: android-build-${{ hashFiles('buildozer.spec', 'ci/build.Dockerfile', 'ci/build-apk.sh') }}
 
       - name: The upload key
         env:
@@ -69,18 +76,26 @@ jobs:
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" /home/runner/android-build-cache dist || true
 
+      - name: Keep the cache for the next builds (main only)
+        if: github.ref == 'refs/heads/main' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /home/runner/android-build-cache
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+
       - uses: actions/upload-artifact@v7
         with:
           name: banknoteai-apk
           path: dist/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
-  # Only for a version tag: upload into a new release directory on the server (rrsync, write-only), then switch the
-  # download to it at once (`activate`). The key can do nothing else.
+  # Only for a pushed version tag, never for a run by hand (not even one started on a tag): upload into a new release
+  # directory on the server (rrsync, write-only), then switch the download to it at once (`activate`). The key can do
+  # nothing else.
   publish:
     needs: apk
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production
