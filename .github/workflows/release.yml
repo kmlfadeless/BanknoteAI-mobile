@@ -44,8 +44,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /home/runner/android-build-cache
+          # Only an exact match, no restore-keys: python-for-android does not rebuild a package it finds in an older
+          # cache, so a changed version in buildozer.spec would be ignored.
           key: android-build-${{ hashFiles('buildozer.spec', 'ci/build.Dockerfile', 'ci/build-apk.sh') }}
-          restore-keys: android-build-
 
       - name: The upload key
         env:
