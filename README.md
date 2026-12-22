@@ -68,7 +68,8 @@ deletes that entry at its next start: it notes each entry it makes (address and 
 first, and deletes only those, never a photo chosen from the gallery. The app asks for no camera or storage
 permission. Photos are read on a thread of their own, as one that is only in the cloud is downloaded first. A JPEG of up
 to 210 megapixels is decoded at a fraction of its size, so it needs little memory; PNG and
-progressive JPEG are decoded whole, up to 52 megapixels, WebP up to 25. Photos are sent only to the website, which reads them with AI and keeps them only with "Save my photos"
+progressive JPEG are decoded whole, up to 52 megapixels. WebP opens only on a computer (up to 25 megapixels): Pillow in
+the APK is built without it, and the message names the formats that work. Photos are sent only to the website, which reads them with AI and keeps them only with "Save my photos"
 on (otherwise at most an hour in the server's memory, to compare them with the results' pictures).
 
 **Icons** are Google's [Material Icons](https://github.com/google/material-design-icons) (Apache License 2.0,

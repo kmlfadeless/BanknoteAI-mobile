@@ -19,12 +19,19 @@ MAX_JPEG_PIXELS = 210_000_000  # the largest phone cameras (200 megapixels)
 MAX_WHOLE_PIXELS = 52_000_000  # PNG and progressive JPEG: up to 50 megapixels
 MAX_WEBP_PIXELS = 25_000_000  # its decoder keeps several copies of the whole picture
 MAX_SOURCE_BYTES = 100 * 1024 * 1024  # a larger file is not even read
-WRONG_FORMAT = "Please choose JPEG, PNG or WebP photos."
 TOO_LARGE = "This photo is too large to open. Please choose a smaller one."
 
 
 class PhotoProblem(ValueError):
     """A photo that cannot be used; its text is shown to the customer."""
+
+
+def wrong_format() -> str:
+    """Names WebP only where it can be opened: Pillow in the APK is built without it (python-for-android's libwebp is
+    an old version with known security holes)."""
+    from PIL import features
+
+    return f"Please choose JPEG{', PNG or WebP' if features.check('webp') else ' or PNG'} photos."
 
 
 def prepare(data: bytes) -> bytes:
@@ -44,7 +51,7 @@ def prepare(data: bytes) -> bytes:
     except (Image.DecompressionBombError, MemoryError) as error:
         raise PhotoProblem(TOO_LARGE) from error
     except (UnidentifiedImageError, OSError) as error:
-        raise PhotoProblem(WRONG_FORMAT) from error
+        raise PhotoProblem(wrong_format()) from error
     except Exception as error:  # a damaged file can fail anywhere in the decoder: never its words on the screen
         log.warning("preparing a photo failed: %s", type(error).__name__)
         raise PhotoProblem("This photo could not be read. Please choose another one.") from error

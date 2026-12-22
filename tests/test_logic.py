@@ -201,6 +201,17 @@ def test_a_photo_over_the_limit_is_refused_in_plain_words_before_it_is_decoded(m
         photos.prepare(_four_colours((100, 100), fmt, **save))
 
 
+def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(monkeypatch):
+    from PIL import WebPImagePlugin, features
+
+    webp = _four_colours((80, 60), "WEBP")
+    assert photos.prepare(webp) and "WebP" in photos.wrong_format()
+    monkeypatch.setattr(WebPImagePlugin, "SUPPORTED", False)
+    monkeypatch.setattr(features, "check", lambda name: name != "webp")
+    with pytest.raises(photos.PhotoProblem, match="^Please choose JPEG or PNG photos.$"):
+        photos.prepare(webp)
+
+
 def test_what_goes_wrong_inside_pillow_is_never_shown(monkeypatch):
     def png_of(width, height):  # only a header: enough for Pillow's own limit
         import struct
@@ -212,7 +223,7 @@ def test_what_goes_wrong_inside_pillow_is_never_shown(monkeypatch):
     for data in (png_of(30000, 30000), whole[:len(whole) // 2], whole[:30], _four_colours((800, 600), "PNG")[:200]):
         with pytest.raises(photos.PhotoProblem) as problem:
             photos.prepare(data)
-        assert str(problem.value) in (photos.TOO_LARGE, photos.WRONG_FORMAT,
+        assert str(problem.value) in (photos.TOO_LARGE, photos.wrong_format(),
                                       "This photo could not be read. Please choose another one.")
     monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: 1 / 0)
     with pytest.raises(photos.PhotoProblem, match="could not be read"):
