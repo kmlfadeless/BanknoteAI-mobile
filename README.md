@@ -17,7 +17,7 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 | A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
 | What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
 | Camera, gallery, links in a tab inside the app, the sign-in link back from the tab | `banknoteai/android_bridge.py` |
-| Photos: turned upright, at most 2048 pixels, JPEG without EXIF (no location) | `banknoteai/photos.py` |
+| Photos: shrunk to at most 2048 pixels, turned upright, a new JPEG with nothing else of the original (no location, camera data or comment) | `banknoteai/photos.py` |
 | Slow answers: each reaches only the chat, the opening of a page and the sign-in it was asked for (`ChatScreen.call`, `Page.load`, the session in `run`); signing out empties the screens and the pictures in memory | `banknoteai/ui/chat_screen.py`, `banknoteai/ui/pages.py`, `banknoteai/ui/widgets.py` |
 | Who made it, the AI notice, and the website's Privacy Policy, Terms of Service and Legal Notice (linked, never copied) | `banknoteai/ui/pages.py`, `banknoteai/config.py` |
 
@@ -41,6 +41,22 @@ Android's Back closes it. The photo is asked for through the app's own call with
 kept only as the shown picture while the viewer is open (not in the picture cache, never on the phone's storage), and
 signing out closes the viewer. A photo removed meanwhile says so.
 
+**Lost answers.** The server finishes an answer and keeps it with the chat even when the phone has lost its connection
+meanwhile. So when an answer does not arrive, the app does not offer the old step again: it asks the server whether it
+is still at work (every 3 seconds, for up to 3 minutes; three times without a connection), then shows the chat as the
+server has it. Nothing is ever sent again by itself. A text that never arrived comes back into the text box, and the
+photos stay chosen while the server still waits for them; what the server has is not given back. If the check itself
+fails, Check again does it once more, also after the chat was left and opened again. A step the server refuses because
+the chat has moved on (409) loads the chat again too. A request that was never sent (offline) needs no check: the
+buttons come back at once. Nothing can be sent while a chat is loading.
+
+**Time limits** (`banknoteai/api.py`): 10 seconds to connect (30 for photos, as the limit also covers sending them),
+then 20 for a page, 60 to 90 for the catalog and pictures, 180 for the assistant.
+
+**The sign-in link** (`banknoteai://signed-in`) is ignored while signed in. If the connection fails while its code is
+exchanged for the token, Try again uses the same code for as long as the website accepts it (2 minutes); a refused
+code ends that sign-in. An unfinished sign-in is forgotten after 15 minutes.
+
 **Sending photos.** In the photo step (the chat asks for a photo: after By photo, or later when the assistant asks
 for another side) the text box is off and its Send button sends the photos: "Send photo" or "Send 2 photos" in green,
 off until a photo is chosen and again when all are removed, "Sending…" until the answer comes (a second tap sends
@@ -50,7 +66,9 @@ nothing). "Describe instead" switches to a description. After the photo step Sen
 deletes it at once, so it does not stay in the gallery. If Android closes the app while the camera is open, the app
 deletes that entry at its next start: it notes each entry it makes (address and file name) in its private storage
 first, and deletes only those, never a photo chosen from the gallery. The app asks for no camera or storage
-permission. Photos are sent only to the website, which reads them with AI and keeps them only with "Save my photos"
+permission. Photos are read on a thread of their own, as one that is only in the cloud is downloaded first. A JPEG of up
+to 210 megapixels is decoded at a fraction of its size, so it needs little memory; PNG and
+progressive JPEG are decoded whole, up to 52 megapixels, WebP up to 25. Photos are sent only to the website, which reads them with AI and keeps them only with "Save my photos"
 on (otherwise at most an hour in the server's memory, to compare them with the results' pictures).
 
 **Icons** are Google's [Material Icons](https://github.com/google/material-design-icons) (Apache License 2.0,
@@ -97,6 +115,11 @@ passwords somewhere safe: Android installs an update only when it is signed with
 
 The first build downloads the Android SDK and NDK and compiles Python, Kivy and Pillow (about half an hour); they are
 kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
+
+**Package versions.** `buildozer.spec` names the version of every Python package pip installs into the APK; Python,
+Pillow and pyjnius have those of the python-for-android release (`p4a.branch`). `requirements-dev.txt` has the same
+versions for the tests, and a test compares the two. python-for-android keeps a package it finds installed whatever its
+version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in that cache.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
 `Release APK` checks that the tag is the version, builds and signs the APK, then publishes it at
