@@ -171,6 +171,7 @@ class SignInScreen(Page):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.status = Text("", color=MUTED)
+        self.retry = Column()  # Try again, when the sign-in only lost its connection
         self.paste = None
 
     def open(self, **_kwargs):
@@ -206,14 +207,19 @@ class SignInScreen(Page):
                                               f"is explained in the {link('Privacy Policy', PRIVACY_URL, links)}.",
                                   links=links, size=13, halign="center"))
         self.body.add_widget(self.status)
+        self.body.add_widget(self.retry)
         self.body.add_widget(legal_links())
 
-    def show(self, text: str) -> None:
+    def show(self, text: str, again=None) -> None:
+        """again: what Try again under the text does (without it: no such button)."""
         self.status.text = escape(text)
+        self.retry.clear_widgets()
+        if again is not None:
+            self.retry.add_widget(AppButton("Try again", again, kind="secondary"))
 
     def reset(self) -> None:
         super().reset()
-        self.status.text = ""  # no "Signing in…" left from the last sign-in
+        self.show("")  # no "Signing in…" left from the last sign-in
 
     def sign_in(self) -> None:
         """The phone's Google account sheet (one tap); the browser tab where the phone has none."""
@@ -362,7 +368,8 @@ class ChatsScreen(Page):
 
         def made(chat_id):
             self.creating = False
-            _app().go("chat", chat_id=chat_id)
+            if self.manager.current == self.name:  # not out of another page opened meanwhile: the list has the chat
+                _app().go("chat", chat_id=chat_id)
 
         def failed(error):
             self.creating = False
@@ -670,10 +677,11 @@ class SettingsScreen(Page):
                lambda _v: run(_app().api.clear_account, self.cleared), danger=("clear",))
 
     def cleared(self, _result) -> None:
-        """The account's data is gone: nothing of it stays on the screens or in memory (the sign-in stays)."""
+        """The account's data is gone: nothing of it stays on the screens or in memory (the sign-in stays). Settings
+        is shown, also when another page was opened meanwhile: that page is empty now."""
         _app().new_session()
+        _app().go(self.name)
         message("All data in your account was cleared.", title="Done")
-        self.open()
 
     def remove(self) -> None:
         def chosen(_value):

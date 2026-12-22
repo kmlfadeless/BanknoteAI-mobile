@@ -4,11 +4,18 @@ background thread (run() in banknoteai/ui/widgets.py)."""
 from __future__ import annotations
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from banknoteai.config import SITE_URL, USER_AGENT
 
-QUICK = 20  # seconds: reads and settings
-SLOW = 180  # seconds: a chat turn (the server allows 120 s per request)
+# (seconds to connect, seconds to wait for the answer). The app's own limits: the server sets none for a request, and it
+# finishes and keeps a chat turn even when the app no longer waits for it (ApiError.unsure).
+CONNECT = 10
+QUICK = (CONNECT, 20)  # reads and settings
+CATALOG = (CONNECT, 60)  # one catalog request: a result's details, its printing figures
+PICTURES = (CONNECT, 90)  # the search for a list's pictures
+TURN = (CONNECT, 180)  # a chat turn: the assistant's answer
+UPLOAD = (30, 180)  # a turn with photos: urllib3 also applies the first value while the request is being sent
 
 # Refusals the server answers in its own words (JSON "error"): 400 a wrong request, 409 a step that no longer fits
 # (an older list, other answers still running, today's AI limit). Shown as they are, not as a failure.
@@ -19,14 +26,17 @@ MESSAGES = {404: "This was not found. It may have been deleted.",
             502: "The assistant is not available right now. Please try again in a moment.",
             503: "The assistant is not available right now.",
             504: "The server took too long to answer. Please try again."}
+NO_CONNECTION = "No connection to the server. Check the internet connection and try again."
+TOO_SLOW = "The server took too long to answer. Please try again."
 
 
 class ApiError(Exception):
-    """A refusal or failure, with the message to show (the server's own words when it gave some)."""
+    """A refusal or failure, with the message to show (the server's own words when it gave some). unsure: the request
+    may have reached the server and been carried out, only its answer was lost."""
 
-    def __init__(self, message: str, status: int = 0):
+    def __init__(self, message: str, status: int = 0, unsure: bool = False):
         super().__init__(message)
-        self.status = status
+        self.status, self.unsure = status, unsure
 
 
 class SignedOut(ApiError):
@@ -168,11 +178,11 @@ class Api:
 
     def submit_photos(self, chat_id: str, photos: list[bytes]) -> dict:
         files = [("photos", (f"photo{i + 1}.jpg", data, "image/jpeg")) for i, data in enumerate(photos)]
-        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, timeout=SLOW)
+        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, timeout=UPLOAD)
 
     def details(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
-                          timeout=60)
+                          timeout=CATALOG)
 
     def item_history(self, chat_id: str, number: int, revision) -> dict:
         """"History" under a result: the assistant decides how to answer (a chat turn)."""
@@ -184,10 +194,10 @@ class Api:
 
     def figures(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/figures", json={"number": number, "revision": revision},
-                          timeout=60)
+                          timeout=CATALOG)
 
     def pictures(self, chat_id: str, revision) -> dict:
-        return self._send("POST", f"/api/chat/{chat_id}/pictures", json={"revision": revision}, timeout=90)
+        return self._send("POST", f"/api/chat/{chat_id}/pictures", json={"revision": revision}, timeout=PICTURES)
 
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:
         self._send("POST", f"/api/chat/{chat_id}/delete", json={"keep_found": keep_found})
@@ -222,7 +232,7 @@ class Api:
 
     # --- Plumbing --------------------------------------------------------------------------------------------------
     def _turn(self, chat_id: str, action: str, body: dict) -> dict:
-        return self._send("POST", f"/api/chat/{chat_id}/{action}", json=body, timeout=SLOW)
+        return self._send("POST", f"/api/chat/{chat_id}/{action}", json=body, timeout=TURN)
 
     def _auth(self, token: str | None = None) -> dict:
         token = token or self.tokens.get()
@@ -237,16 +247,16 @@ class Api:
             self.tokens.set(None)
 
     def _send(self, method: str, path: str, *, json=None, files=None, params=None, auth: bool = True,
-              timeout: int = QUICK, token: str | None = None):
+              timeout: tuple[int, int] = QUICK, token: str | None = None):
         headers = self._auth(token) if auth else {}
         sent_token = headers.get("Authorization", "")[len("Bearer "):] or None
         try:
             response = self.http.request(method, self.site + path, params=params, json=json, files=files,
                                          headers=headers, timeout=timeout, allow_redirects=False)
-        except requests.Timeout as error:
-            raise ApiError("The server took too long to answer. Please try again.") from error
         except requests.RequestException as error:
-            raise ApiError("No connection to the server. Check the internet connection and try again.") from error
+            if _never_sent(error):
+                raise ApiError(NO_CONNECTION) from error
+            raise ApiError(TOO_SLOW if isinstance(error, requests.Timeout) else NO_CONNECTION, unsure=True) from error
         try:
             data = response.json()
         except ValueError:
@@ -259,8 +269,17 @@ class Api:
             if not message:  # the web server's own pages (nginx: 413, 429, 502, 504) have no JSON
                 message = MESSAGES.get(response.status_code,
                                        "The server ran into a problem. Please try again in a moment.")
-            raise ApiError(message, response.status_code)
+            # A gateway's error or an answer cut short says nothing about what the server did.
+            raise ApiError(message, response.status_code,
+                           unsure=response.ok or response.status_code in (502, 503, 504))
         return data
+
+
+def _never_sent(error: requests.RequestException) -> bool:
+    """Whether the connection was never made (offline, no address, no answer to the connection attempt): the server
+    then cannot have the request."""
+    reason = getattr(error.args[0], "reason", None) if error.args else None
+    return isinstance(error, requests.ConnectTimeout) or isinstance(reason, NewConnectionError)
 
 
 def _paged(data: dict, key: str) -> dict:
