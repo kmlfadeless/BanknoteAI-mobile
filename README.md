@@ -102,7 +102,9 @@ kept in the Docker volume `banknoteai-android-build`, so later builds take a few
 `Release APK` checks that the tag is the version, builds and signs the APK, then publishes it at
 <https://banknote.lozhkin.dev/download/banknoteai.apk> (with `banknoteai.apk.sha256` and `version.txt`) and checks
 that the website serves exactly this file. Run by hand from the Actions tab, it only builds (the APK is the run's
-artifact).
+artifact, kept for 7 days). Releases reuse the build cache of `main`, which a change to `buildozer.spec` or
+`ci/build.Dockerfile` on `main` refreshes; GitHub drops it after 7 days without a build, and a run by hand on `main`
+makes it again.
 
 Publishing uses the GitHub environment `production`: secrets `DEPLOY_SSH_KEY` (the upload key, which can only upload
 a release and switch the download to it) and `DEPLOY_KNOWN_HOSTS`, variables `DEPLOY_HOST` and `DEPLOY_PORT`. The
