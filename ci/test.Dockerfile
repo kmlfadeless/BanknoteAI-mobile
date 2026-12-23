@@ -1,7 +1,7 @@
 # The app on a computer: Kivy with a virtual display (xvfb), the tests and the code checks. Used locally and in CI.
 #   uv      Python and uv, no packages (`make lock`)
 #   test    the default: the locked packages; the app itself is mounted at /app
-FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-binary
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv-binary
 
 FROM python:3.14-slim AS uv
 COPY --from=uv-binary /uv /usr/local/bin/uv
