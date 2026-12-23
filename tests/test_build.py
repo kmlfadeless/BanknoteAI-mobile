@@ -44,11 +44,16 @@ def test_the_apk_has_the_safe_pillow_of_the_recipes_here():
     assert "'recipes/**/*.py'" in workflow  # no build cache of other recipes
 
 
-def test_the_build_allows_no_permission_that_a_library_adds():
-    """androidx.credentials 1.5 and newer add two for fingerprints."""
+def test_the_build_stops_at_a_permission_that_is_not_allowed():
+    """Libraries add permissions: androidx.credentials the two for fingerprints, androidx.core the app's own."""
     assert setting("android.permissions") == "INTERNET"
     build = (ROOT / "ci/build-apk.sh").read_text(encoding="utf-8")
-    assert "dump permissions" in build and "In the APK: only the permissions of buildozer.spec" in build
+    [allowed] = re.findall(r"<<PERMISSIONS\n(.*?)\nPERMISSIONS", build, re.S)
+    app = f"{setting('package.domain')}.{setting('package.name')}"
+    assert allowed.split("\n") == ["android.permission.INTERNET", "android.permission.USE_BIOMETRIC",
+                                   "android.permission.USE_FINGERPRINT",
+                                   f"{app}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"]
+    assert '[ "$found" = "$wanted" ]' in build
 
 
 def test_only_the_app_is_in_the_apk():

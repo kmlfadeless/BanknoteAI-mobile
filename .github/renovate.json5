@@ -112,16 +112,6 @@
       allowedVersions: "/^1\\.[0-8]\\./",
     },
     {
-      description: "From 1.5 it brings androidx.biometric, which asks for permissions for fingerprints",
-      matchPackageNames: ["androidx.credentials:**"],
-      allowedVersions: "/^1\\.[0-4]\\./",
-    },
-    {
-      description: "From 1.2 it needs that newer androidx.credentials",
-      matchPackageNames: ["com.google.android.libraries.identity.googleid:googleid"],
-      allowedVersions: "/^1\\.[01]\\./",
-    },
-    {
       // The Dockerfile and requires-python change together, and only when Kivy has packages for the new version: Kivy
       // 2.3.2 has them up to Python 3.14.
       groupName: "Python",

@@ -26,8 +26,11 @@ Windows and from a Linux shell.
 
 - The app talks only to the website's `/api/` (`docs/mobile-app.md` of the BanknoteAI repository). Do not change what
   a call sends or expects without checking it against that repository. Installed older versions must keep working.
-- Keep the application ID, the signing key, the permissions and the sign-in link (`banknoteai://signed-in`): Android
-  installs an update only over the same ID and key.
+- Keep the application ID, the signing key and the sign-in link (`banknoteai://signed-in`): Android installs an update
+  only over the same ID and key.
+- Keep the permissions: `INTERNET`, and those the sign-in libraries add (`USE_BIOMETRIC`, `USE_FINGERPRINT` and
+  androidx's own `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`). `ci/build-apk.sh` lists them and stops at any other. Do
+  not extend the list without approval.
 - `buildozer.spec` names the exact version of every package in the APK. Packages also listed in `pyproject.toml` have
   the same version there; Pillow has that of `recipes/Pillow`. A test compares them.
 - Everything with a `.py` file in it that is not part of the app must be in `source.exclude_dirs` of `buildozer.spec`.

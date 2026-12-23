@@ -152,8 +152,8 @@ patch that Kivy 2.3.2 no longer needs. pyjnius comes ready-made for Android from
 versions for the tests, and a test compares them. python-for-android keeps what it finds installed or compiled
 whatever its version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in
 that cache, and compiles everything anew when a recipe or the version of Kivy or pyjnius has. It then looks into the APK
-and stops if a package there does not have the version of `buildozer.spec` or `recipes/`, or if a library added a
-permission.
+and stops if a package there does not have the version of `buildozer.spec` or `recipes/`, or if the
+permissions are not exactly the allowed ones.
 
 The build log has a red `ERROR: No matching distribution found` for Pillow, Kivy and `android`: python-for-android asks
 PyPI for a ready-made Android package first and compiles the source when there is none. It is not a failure.

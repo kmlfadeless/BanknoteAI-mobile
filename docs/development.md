@@ -80,9 +80,16 @@ duplicates and the tests are left to `make review`, `make test` and GitHub Actio
 Some updates are held back in the configuration (`allowedVersions`); raise the limit when the reason is gone:
 
 - `androidx.browser` stays below 1.9, which needs `android.api` 36.
-- `androidx.credentials` stays below 1.5, which adds permissions for fingerprints to the app, and `googleid` below 1.2,
-  which needs the newer one.
 - Python stays at 3.14 at most, the newest that Kivy 2.3.2 has packages for.
+
+A library can add permissions to the app. `ci/build-apk.sh` lists the allowed ones, and the build stops at any other
+difference. None of them makes Android ask the customer:
+
+| Permission | From | Why |
+|---|---|---|
+| `INTERNET` | `buildozer.spec` | the website's API |
+| `USE_BIOMETRIC`, `USE_FINGERPRINT` | `androidx.biometric`, through `androidx.credentials` 1.5 and newer | not used by the app itself |
+| `<application ID>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | `androidx.core` | defined by the app for itself: keeps other apps from sending to its receivers |
 
 `buildozer.spec` and `pyproject.toml` name the same package versions, and a test compares them, so Renovate changes
 both in one pull request.

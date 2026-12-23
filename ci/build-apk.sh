@@ -84,11 +84,18 @@ for requirement in $(sed -n 's/^requirements *= *//p' buildozer.spec | tr ',' ' 
     [ "$found" = "${requirement#*==}" ] || { echo "The APK has $name '$found' instead of '$requirement'" >&2; exit 1; }
 done
 echo "In the APK: every package of buildozer.spec in its version"
-# A library can add permissions of its own. The customer sees them, so only those of buildozer.spec are allowed.
-wanted=$(sed -n 's/^android.permissions *= *//p' buildozer.spec | tr ',' '\n' | sed 's/^ *//; s/ *$//; s/^\([A-Z_]*\)$/android.permission.\1/' | sort)
+# A library can add permissions of its own. Only these are allowed (docs/development.md, "Dependency updates"): the one
+# of buildozer.spec, and those of androidx.credentials (through androidx.biometric) and androidx.core.
+wanted=$(sort <<PERMISSIONS
+android.permission.INTERNET
+android.permission.USE_BIOMETRIC
+android.permission.USE_FINGERPRINT
+dev.lozhkin.banknoteai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+PERMISSIONS
+)
 found=$("$tools/aapt" dump permissions "$unsigned" | sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" | sort)
 [ "$found" = "$wanted" ] || { echo "The APK has the permissions '$found' instead of '$wanted'" >&2; exit 1; }
-echo "In the APK: only the permissions of buildozer.spec"
+echo "In the APK: only the allowed permissions"
 printf '%s\n' "$packages" > "$built"
 printf '%s\n' "$recipes" > "$built_recipes"
 
