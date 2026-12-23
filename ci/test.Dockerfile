@@ -3,7 +3,7 @@
 #   test    the default: the locked packages; the app itself is mounted at /app
 FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-binary
 
-FROM python:3.13-slim AS uv
+FROM python:3.14-slim AS uv
 COPY --from=uv-binary /uv /usr/local/bin/uv
 # The image's own Python, never a downloaded one. The environment is outside /app, where the app is mounted.
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON=/usr/local/bin/python3 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
