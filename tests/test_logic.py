@@ -1,6 +1,11 @@
 """The parts without Kivy: the sign-in link, the message markup, what a phase shows, photos, the token file."""
 
+import contextlib
 import io
+import resource
+import struct
+import time
+import zlib
 
 import pytest
 from PIL import Image
@@ -206,6 +211,35 @@ def test_a_photo_over_the_limit_is_refused_in_plain_words_before_it_is_decoded(m
     monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: pytest.fail("decoded"))
     with pytest.raises(photos.PhotoProblem, match=r"^This photo is too large to open"):
         photos.prepare(_four_colours((100, 100), fmt, **save))
+
+
+def png_chunk(kind, content):
+    return struct.pack(">I", len(content)) + kind + content + struct.pack(">I", zlib.crc32(kind + content))
+
+
+def test_an_animated_png_with_a_huge_canvas_takes_no_memory():
+    """CVE-2026-112399 (Pillow before 13.0.0): the whole canvas was allocated before its size was checked."""
+    side = 13_000  # 169 megapixels: 676 MB
+    header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
+    first = struct.pack(">IIIIIHHBB", 0, 1, 1, 0, 0, 1, 1, 2, 0)  # a frame of one pixel; then back to what was before
+    data = (b"\x89PNG\r\n\x1a\n" + header + png_chunk(b"acTL", struct.pack(">II", 2, 0)) + png_chunk(b"fcTL", first)
+            + png_chunk(b"IDAT", zlib.compress(bytes(5))) + png_chunk(b"IEND", b""))
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    with pytest.raises(photos.PhotoProblem, match="too large"):
+        photos.prepare(data)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 100_000  # KB
+
+
+def test_repeated_exif_headers_in_a_png_take_no_time():
+    """CVE-2026-96643 (Pillow before 13.0.0): each header copied all the rest again."""
+    plain = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(plain, "PNG")
+    data = plain.getvalue()
+    end = data.index(b"IDAT") - 4
+    started = time.process_time()
+    with contextlib.suppress(photos.PhotoProblem):  # refused or not, but at once
+        photos.prepare(data[:end] + png_chunk(b"eXIf", b"Exif\x00\x00" * 200_000) + data[end:])
+    assert time.process_time() - started < 2
 
 
 def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(monkeypatch):

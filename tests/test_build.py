@@ -14,6 +14,11 @@ def setting(name: str) -> str:
     return value
 
 
+def recipe_version(name: str) -> str:
+    [value] = re.findall(r'^    version = "(.*)"$', (ROOT / "recipes" / name / "__init__.py").read_text(), re.M)
+    return value
+
+
 def pinned(packages) -> dict[str, str]:
     return dict(package.split("==") for package in packages if "==" in package)
 
@@ -24,11 +29,23 @@ def test_the_tests_use_the_package_versions_of_the_apk():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     apk, computer = pinned(listed), pinned(project["dependencies"])
     assert set(computer) - set(apk) == {"pillow"}
+    assert computer["pillow"] == recipe_version("Pillow")
     assert all(apk.get(name, wanted) == wanted == version(name) for name, wanted in computer.items())
+
+
+def test_the_apk_has_the_safe_pillow_of_the_recipes_here():
+    """python-for-android's own recipe is older than the fixes of CVE-2026-112399, -96643 and -112403. The last one
+    needs libjpeg-turbo 3, so that must not come without the new Pillow."""
+    assert setting("p4a.local_recipes") == "./recipes"
+    assert int(recipe_version("Pillow").split(".")[0]) >= 13 and recipe_version("jpeg")
+    build = (ROOT / "ci/build-apk.sh").read_text(encoding="utf-8")
+    assert "In the APK: $library" in build  # what was really packaged is compared with the recipes
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "'recipes/**/*.py'" in workflow  # no build cache of other recipes
 
 
 def test_only_the_app_is_in_the_apk():
     left_out = set(setting("source.exclude_dirs").split(","))
-    assert {"tests", "scripts", "ci", ".github", "keys", "dist", ".venv", ".venv-hooks"} <= left_out
+    assert {"tests", "scripts", "ci", "recipes", ".github", "keys", "dist", ".venv", ".venv-hooks"} <= left_out
     code = {path.relative_to(ROOT).parts[0] for path in ROOT.glob("*/**/*.py")}
     assert code - left_out == {"banknoteai"}

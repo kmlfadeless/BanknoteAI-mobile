@@ -35,11 +35,18 @@ fi
 rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/venv
 
 # python-for-android keeps a package it finds installed, whatever its version, and a finished distribution with it. So
-# when the packages in buildozer.spec have changed since the last build in this cache, both are made anew (only these:
-# the SDK, the NDK and the downloads stay).
-packages=$(grep -E '^(requirements|p4a\.branch) *=' buildozer.spec)
+# when the packages in buildozer.spec have changed since the last build in this cache, both are made anew. It also keeps
+# the unpacked source and the libraries of a recipe: when the recipes have changed (its release, or recipes/ here),
+# everything is compiled anew. Only these: the SDK, the NDK and the downloads stay.
+packages=$(grep -E '^requirements *=' buildozer.spec)
+recipes=$(grep -E '^p4a\.' buildozer.spec; find recipes -name '*.py' -exec sha256sum {} + | sort)
 built=$BUILDOZER_BUILD_DIR/packages.txt
-if [ "$(cat "$built" 2>/dev/null)" != "$packages" ]; then
+built_recipes=$BUILDOZER_BUILD_DIR/recipes.txt
+if [ "$(cat "$built_recipes" 2>/dev/null)" != "$recipes" ]; then
+    echo "The recipes have changed since the last build here: compiling everything anew"
+    rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/dists
+    rm -f "$built" "$built_recipes"
+elif [ "$(cat "$built" 2>/dev/null)" != "$packages" ]; then
     echo "The packages have changed since the last build here: installing them anew"
     rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/python-installs \
         "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/dists
@@ -48,11 +55,31 @@ fi
 
 # The passwords are for apksigner only: python-for-android and Gradle never see them.
 env -u KEYSTORE_PASSWORD -u KEY_PASSWORD buildozer android release
-printf '%s\n' "$packages" > "$built"
 
 unsigned=$(ls "$BUILDOZER_BIN_DIR"/*-release-unsigned.apk)
 tools=$sdk/build-tools/$build_tools
 work=$(mktemp -d)
+
+# What was really packaged: Pillow and the libjpeg-turbo inside it must be those of recipes/, not something older from
+# the cache or from python-for-android's own recipes.
+unzip -q "$unsigned" 'lib/*/libpybundle.so' -d "$work/apk"
+mkdir "$work/bundle"
+tar -xf "$work"/apk/lib/*/libpybundle.so -C "$work/bundle"
+packaged=$work/bundle/_python_bundle/site-packages
+for library in Pillow jpeg; do
+    wanted=$(sed -n 's/^ *version = "\(.*\)"$/\1/p' "recipes/$library/__init__.py")
+    case $library in
+        Pillow) found=$(sed -n 's/^Version: //p' "$packaged"/pillow-*.dist-info/METADATA)
+                grep -aqF "$wanted" "$packaged/PIL/_imaging.so" || found="$found, but not its compiled part" ;;
+        jpeg) found=$(grep -aoE 'libjpeg-turbo version [0-9.]+' "$packaged/PIL/_imaging.so" | sed 's/.* //' | sort -u) ;;
+    esac
+    [ -n "$wanted" ] && [ "$found" = "$wanted" ] \
+        || { echo "The APK has $library '$found' instead of '$wanted'" >&2; exit 1; }
+    echo "In the APK: $library $found"
+done
+printf '%s\n' "$packages" > "$built"
+printf '%s\n' "$recipes" > "$built_recipes"
+
 "$tools/zipalign" -f -p 4 "$unsigned" "$work/aligned.apk"
 "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
     --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \

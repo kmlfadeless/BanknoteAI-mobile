@@ -30,12 +30,29 @@
       datasourceTemplate: "pypi",
     },
     {
-      description: "python-for-android: Python, Pillow and pyjnius in the APK have the versions of its recipes",
+      description: "python-for-android: Python and pyjnius in the APK have the versions of its recipes",
       customType: "regex",
       managerFilePatterns: ["/^buildozer\\.spec$/"],
       matchStrings: ["(?:^|\\n)p4a\\.branch = (?<currentValue>v[0-9.]+)"],
       depNameTemplate: "kivy/python-for-android",
       datasourceTemplate: "github-tags",
+      versioningTemplate: "loose",
+    },
+    {
+      description: "Pillow for the APK: the recipe's sha256sum has to be changed by hand",
+      customType: "regex",
+      managerFilePatterns: ["/^recipes/Pillow/__init__\\.py$/"],
+      matchStrings: ["\\n    version = \"(?<currentValue>[0-9.]+)\""],
+      depNameTemplate: "pillow",
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "libjpeg-turbo in Pillow for the APK: likewise",
+      customType: "regex",
+      managerFilePatterns: ["/^recipes/jpeg/__init__\\.py$/"],
+      matchStrings: ["\\n    version = \"(?<currentValue>[0-9.]+)\""],
+      depNameTemplate: "libjpeg-turbo/libjpeg-turbo",
+      datasourceTemplate: "github-releases",
       versioningTemplate: "loose",
     },
     {
@@ -84,8 +101,8 @@
       dependencyDashboardApproval: true, // CI builds no APK: try them with `make apk`
     },
     {
-      description: "Kivy and Pillow are compiled by python-for-android: only versions its recipes can build",
-      matchPackageNames: ["kivy", "pillow"],
+      description: "Compiled for the APK: only versions that python-for-android's recipes and those in recipes/ can build",
+      matchPackageNames: ["kivy", "pillow", "libjpeg-turbo/libjpeg-turbo"],
       groupName: "Android build",
       dependencyDashboardApproval: true,
     },

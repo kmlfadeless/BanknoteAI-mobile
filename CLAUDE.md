@@ -29,7 +29,7 @@ Windows and from a Linux shell.
 - Keep the application ID, the signing key, the permissions and the sign-in link (`banknoteai://signed-in`): Android
   installs an update only over the same ID and key.
 - `buildozer.spec` names the exact version of every package in the APK. Packages also listed in `pyproject.toml` have
-  the same version there; Pillow has that of the python-for-android recipe. A test compares them.
+  the same version there; Pillow has that of `recipes/Pillow`. A test compares them.
 - Everything with a `.py` file in it that is not part of the app must be in `source.exclude_dirs` of `buildozer.spec`.
 - No network call, no decoding and no file reading on Kivy's or Android's main thread. A late answer must reach only
   the chat, the page and the sign-in it was asked for.
@@ -73,14 +73,14 @@ Windows and from a Linux shell.
 - Prioritize security fixes: open them immediately, outside the regular schedule.
 - Require manual approval before starting regular major upgrades, and for everything that only an APK build can test.
 - Merge only after CI passes, security fixes included. Disable automerge. CI builds no APK: run `make apk` before
-  merging a change of `buildozer.spec`, `ci/build.Dockerfile` or `ci/build-apk.sh`.
+  merging a change of `buildozer.spec`, `recipes/`, `ci/build.Dockerfile` or `ci/build-apk.sh`.
 
 ## Python
 
 - Use uv for dependency management. Maintain `pyproject.toml` and commit `uv.lock`.
 - Use Docker for reproducible development and CI. Install from the same lockfile in both environments with
   `uv sync --locked`. Verify the image builds and runs.
-- The APK is the exception: python-for-android installs its packages itself, from the versions in `buildozer.spec`.
+- The APK is the exception: python-for-android installs its packages itself, from the versions in `buildozer.spec` and `recipes/`.
 
 ## Documentation
 

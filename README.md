@@ -144,10 +144,13 @@ passwords somewhere safe: Android installs an update only when it is signed with
 The first build downloads the Android SDK and NDK and compiles Python, Kivy and Pillow (about half an hour); they are
 kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
 
-**Package versions.** `buildozer.spec` names the version of every Python package pip installs into the APK; Python,
-Pillow and pyjnius have those of the python-for-android release (`p4a.branch`). `pyproject.toml` has the same versions
-for the tests, and a test compares the two. python-for-android keeps a package it finds installed whatever its
-version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in that cache.
+**Package versions.** `buildozer.spec` names the version of every Python package pip installs into the APK; Python and
+pyjnius have those of the python-for-android release (`p4a.branch`). Pillow and the libjpeg-turbo inside it come from
+the recipes in `recipes/`, as python-for-android's own are old versions with known security holes. `pyproject.toml` has
+the same versions for the tests, and a test compares them. python-for-android keeps what it finds installed or compiled
+whatever its version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in
+that cache, and compiles everything anew when a recipe has. It then looks into the APK and stops if Pillow or
+libjpeg-turbo there is not the version of `recipes/`.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
 `Release APK` checks that the tag is the version, builds and signs the APK, runs the tests, the code checks and the secret
