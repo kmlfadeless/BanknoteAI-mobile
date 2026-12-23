@@ -170,3 +170,16 @@ Publishing uses the GitHub environment `production`: secrets `DEPLOY_SSH_KEY` (t
 a release and switch the download to it) and `DEPLOY_KNOWN_HOSTS`, variables `DEPLOY_HOST` and `DEPLOY_PORT`. The
 server side is in the infrastructure repository (`docs/banknote-app.md`, "Android app"). The signing values stay
 repository secrets (`make github-secrets`).
+
+## License
+
+Copyright (c) 2026 Kostiantyn Lozhkin. All rights reserved. The repository is public, but this is proprietary,
+source-available code, **not open source**: see [`LICENSE`](LICENSE). The source code is available for portfolio review
+and professional evaluation only; any reuse, modification, redistribution, deployment, or commercial or non-commercial
+use requires prior written permission (contact: kostiantyn@lozhkin.dev). You may install and use the app as published on
+the [website](https://banknote.lozhkin.dev/mobile-app). Statutory exceptions and the rights the GitHub Terms of Service
+give GitHub users are not affected.
+
+Third-party material keeps its own terms: the Material Icons font is under the
+[Apache License 2.0](assets/MaterialIcons-LICENSE.txt), and the packages in `uv.lock` and in the APK under their own
+licenses.
