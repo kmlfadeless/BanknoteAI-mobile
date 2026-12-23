@@ -1,0 +1,4 @@
+# Secret detection (scripts/secrets.sh): Gitleaks' own rules. A made-up value of a test that they find is allowed here,
+# one by one.
+[extend]
+useDefault = true

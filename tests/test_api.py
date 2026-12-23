@@ -134,12 +134,21 @@ def test_failures_come_back_as_messages_to_show(answer, text):
 def test_photos_go_as_multipart_jpegs_and_buttons_as_json():
     client, _ = api(Response(data={"messages": []}), Response(data={"messages": []}))
     client.submit_photos("c1", [b"one", b"two"])
+    assert client.http.sent[0][2]["data"] is None  # no words: no field for them
     _, url, kwargs = client.http.sent[0]
     assert url.endswith("/api/chat/c1/photo")
     assert kwargs["files"] == [("photos", ("photo1.jpg", b"one", "image/jpeg")),
                                ("photos", ("photo2.jpg", b"two", "image/jpeg"))]
     client.mark_mine("c1", 2, 5)
     assert client.http.sent[1][2]["json"] == {"number": 2, "revision": 5}
+
+
+def test_words_written_with_photos_go_in_the_same_request():
+    client, _ = api(Response(data={"messages": []}))
+    client.submit_photos("c1", [b"one"], "a red note")
+    [(method, url, kwargs)] = client.http.sent
+    assert (method, url) == ("POST", "https://example.test/api/chat/c1/photo")
+    assert kwargs["data"] == {"text": "a red note"} and len(kwargs["files"]) == 1 and kwargs["json"] is None
 
 
 def test_own_pictures_need_the_token_public_ones_do_not():
@@ -206,7 +215,7 @@ def test_lists_ask_for_one_page_with_their_query_parameters():
                     ("/api/found", {"page": 2}), ("/api/photos", {"page": 1}), ("/api/found", None)]
 
 
-# --- Time limits, and what a failure says about the request --------------------------------------------------------------
+# --- Time limits, and what a failure says about the request ---------------------------------------------------------
 def test_connecting_has_its_own_short_limit():
     from banknoteai import api as module
 

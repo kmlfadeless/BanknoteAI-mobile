@@ -1,7 +1,10 @@
 """The website's /api/ calls (docs/mobile-app.md in the BanknoteAI repository). Synchronous: the screens run them in a
-background thread (run() in banknoteai/ui/widgets.py)."""
+background thread (run() in banknoteai/ui/background.py)."""
 
 from __future__ import annotations
+
+import contextlib
+from typing import Protocol
 
 import requests
 from urllib3.exceptions import NewConnectionError
@@ -48,7 +51,7 @@ class SignedOut(ApiError):
         self.by_server = by_server
 
 
-class TokenStore:
+class TokenStore(Protocol):
     """Where the token is kept between runs (banknoteai/storage.py on the phone; a dict in the tests)."""
 
     def get(self) -> str | None: ...
@@ -84,6 +87,7 @@ class Api:
         return data["user"]
 
     def me(self) -> dict:
+        """The account of the token. No screen needs it; the website's tests expect the call to be there."""
         return self._send("GET", "/api/app/me")["user"]
 
     def sign_out(self, token: str | None = None) -> None:
@@ -93,10 +97,8 @@ class Api:
         self._forget(token)
         if not token:
             return
-        try:
+        with contextlib.suppress(ApiError):  # signed out here anyway
             self._send("POST", "/api/app/logout", token=token)
-        except ApiError:
-            pass  # signed out here anyway
 
     # --- Reads -----------------------------------------------------------------------------------------------------
     def chats(self, limit: int | None = None, before: str | None = None) -> dict:
@@ -145,7 +147,7 @@ class Api:
             raise ApiError("The picture could not be loaded.", response.status_code)
         return response.content
 
-    # --- A chat's buttons and messages (each returns the server's reply: new messages, phase, ...) --------------------
+    # --- A chat's buttons and messages (each returns the server's reply: new messages, phase, ...) -------------------
     def send(self, chat_id: str, text: str) -> dict:
         return self._turn(chat_id, "messages", {"text": text})
 
@@ -154,6 +156,8 @@ class Api:
         return self._turn(chat_id, "kind", {"kind": kind} | ({"wants": wants} if wants is not None else {}))
 
     def choose_method(self, chat_id: str, method: str) -> dict:
+        """The step older versions of the app ask for. No screen needs it any more (submit_photos, send); the website
+        keeps it, and its tests expect the call to be there."""
         return self._turn(chat_id, "method", {"method": method})
 
     def choose_period(self, chat_id: str, period: str) -> dict:
@@ -176,9 +180,12 @@ class Api:
     def more_search(self, chat_id: str, revision=None) -> dict:
         return self._turn(chat_id, "more", {} if revision is None else {"revision": revision})
 
-    def submit_photos(self, chat_id: str, photos: list[bytes]) -> dict:
+    def submit_photos(self, chat_id: str, photos: list[bytes], text: str = "") -> dict:
+        """One or two photos, and what the customer wrote with them. The server keeps two messages then: what it read
+        from the photos ("user_text"), and the text."""
         files = [("photos", (f"photo{i + 1}.jpg", data, "image/jpeg")) for i, data in enumerate(photos)]
-        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, timeout=UPLOAD)
+        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, data={"text": text} if text else None,
+                          timeout=UPLOAD)
 
     def details(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
@@ -246,33 +253,36 @@ class Api:
         if token and self.tokens.get() == token:
             self.tokens.set(None)
 
-    def _send(self, method: str, path: str, *, json=None, files=None, params=None, auth: bool = True,
-              timeout: tuple[int, int] = QUICK, token: str | None = None):
+    def _send(self, method: str, path: str, *, json=None, files=None, data=None, params=None,
+              auth: bool = True, timeout: tuple[int, int] = QUICK, token: str | None = None):
         headers = self._auth(token) if auth else {}
         sent_token = headers.get("Authorization", "")[len("Bearer "):] or None
         try:
             response = self.http.request(method, self.site + path, params=params, json=json, files=files,
-                                         headers=headers, timeout=timeout, allow_redirects=False)
+                                         data=data, headers=headers, timeout=timeout, allow_redirects=False)
         except requests.RequestException as error:
             if _never_sent(error):
                 raise ApiError(NO_CONNECTION) from error
             raise ApiError(TOO_SLOW if isinstance(error, requests.Timeout) else NO_CONNECTION, unsure=True) from error
-        try:
-            data = response.json()
-        except ValueError:
-            data = None
         if response.status_code == 401 or (auth and response.status_code in (301, 302, 303)):
             self._forget(sent_token)
             raise SignedOut("Please sign in again.", 401, by_server=True)
-        if not response.ok or not isinstance(data, dict):
-            message = data.get("error") if isinstance(data, dict) else None
-            if not message:  # the web server's own pages (nginx: 413, 429, 502, 504) have no JSON
-                message = MESSAGES.get(response.status_code,
-                                       "The server ran into a problem. Please try again in a moment.")
-            # A gateway's error or an answer cut short says nothing about what the server did.
-            raise ApiError(message, response.status_code,
-                           unsure=response.ok or response.status_code in (502, 503, 504))
+        return _content(response)
+
+
+def _content(response: requests.Response) -> dict:
+    """The answer's JSON object, or the refusal or failure it stands for."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if response.ok and isinstance(data, dict):
         return data
+    message = data.get("error") if isinstance(data, dict) else None
+    if not message:  # the web server's own pages (nginx: 413, 429, 502, 504) have no JSON
+        message = MESSAGES.get(response.status_code, "The server ran into a problem. Please try again in a moment.")
+    # A gateway's error or an answer cut short says nothing about what the server did.
+    raise ApiError(message, response.status_code, unsure=response.ok or response.status_code in (502, 503, 504))
 
 
 def _never_sent(error: requests.RequestException) -> bool:

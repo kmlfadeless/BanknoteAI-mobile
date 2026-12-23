@@ -25,6 +25,15 @@ def test_only_a_pushed_version_tag_publishes():
     assert "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n" in publish
 
 
+def test_nothing_is_published_without_the_checks_and_the_scan_of_the_whole_history():
+    assert "\n  checks:\n    uses: ./.github/workflows/checks.yml\n" in CODE
+    assert "    needs: [checks, apk]\n" in CODE.split("\n  publish:\n")[1]
+    checks = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+    secrets = checks.split("\n  secrets:\n")[1].split("\n  test:\n")[0]
+    assert "fetch-depth: 0" in secrets and "sh scripts/secrets.sh history" in secrets
+    assert "continue-on-error" not in checks
+
+
 def test_only_main_saves_the_build_cache():
     assert "uses: actions/cache@" not in CODE  # it would also save, under the tag
     assert "if: github.ref == 'refs/heads/main' && " in step("uses: actions/cache/save@")

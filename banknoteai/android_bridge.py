@@ -1,7 +1,7 @@
 """What only Android does: opening links in a tab inside the app, receiving the sign-in link
 (banknoteai://signed-in), taking a photo with the phone's camera app and choosing photos from the gallery. On a
 computer (development) links open in the default browser, and photos are chosen from files
-(ChatScreen.choose_photos in banknoteai/ui/chat_screen.py).
+(choose_files in banknoteai/ui/photo_step.py).
 
 Photos: the camera app writes into a new MediaStore entry this app creates (no storage permission from Android 10 on,
 no camera permission: the camera app takes the picture). The app copies it into its own cache, reads it and deletes
@@ -16,6 +16,7 @@ photo chosen from the gallery.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -42,6 +43,7 @@ if ANDROID:  # pragma: no cover - runs on the phone only
 
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
     Intent = autoclass("android.content.Intent")
+    Bundle = autoclass("android.os.Bundle")
     Uri = autoclass("android.net.Uri")
     Build = autoclass("android.os.Build$VERSION")
     ContentValues = autoclass("android.content.ContentValues")
@@ -96,7 +98,7 @@ def system_bar_insets() -> tuple[int, int]:
 
 
 # --- Google's account sheet (Credential Manager) ------------------------------------------------------------------
-GOOGLE_ID_TOKEN_TYPE = "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"
+GOOGLE_ID_TOKEN_TYPE = "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"  # noqa: S105
 _callbacks: list = []  # pyjnius callbacks must stay referenced until Android calls them
 
 
@@ -184,7 +186,7 @@ if ANDROID:  # pragma: no cover - phone only
             done(None, "unavailable", f"opening: {type(error).__name__}: {error}"[:300])
 
 
-# --- The sign-in link ------------------------------------------------------------------------------------------------
+# --- The sign-in link -----------------------------------------------------------------------------------------------
 def start(on_link: Callable[[str], None]) -> str | None:
     """Listens for the sign-in link (on_link gets every banknoteai:// link received later) and for the camera and
     gallery results; returns the link the app was started with."""
@@ -208,9 +210,10 @@ def start(on_link: Callable[[str], None]) -> str | None:
     return data.toString()
 
 
-# --- Photos ----------------------------------------------------------------------------------------------------------
-def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
-    """Opens the camera app; done(photos, problem) is called on a background thread."""
+# --- Photos ---------------------------------------------------------------------------------------------------------
+def take_photo(done: Callable[[list[bytes], str | None], None], reading: Callable[[], None]) -> None:
+    """Opens the camera app; done(photos, problem) is called on a background thread, reading() before that, as soon as
+    there is a photo to read."""
     if not ANDROID:
         done([], "There is no camera here.")
         return
@@ -228,7 +231,7 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cast("android.os.Parcelable", uri))
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        _pending[CAMERA_REQUEST] = (done, (uri, name))
+        _pending[CAMERA_REQUEST] = (done, reading, (uri, name))
         activity.startActivityForResult(intent, CAMERA_REQUEST)
     except Exception as error:  # pragma: no cover - no camera app, ...
         log.warning("camera failed: %s", type(error).__name__)
@@ -238,32 +241,40 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         done([], "The camera could not be opened.")
 
 
-def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 2) -> None:
-    """Opens the photo picker (Android 13+) or the file chooser; done(photos, problem) on a background thread."""
+def choose_photos(done: Callable[[list[bytes], str | None], None], reading: Callable[[], None],
+                  limit: int = 2) -> None:
+    """Opens the photo picker (Android 13+) or the file chooser; done and reading as for take_photo."""
     if not ANDROID:
         done([], "Choosing photos is done in the app on a computer.")
         return
-    try:  # pragma: no cover - phone only
+    try:
         if Build.SDK_INT >= 33:
             intent = Intent(MediaStore.ACTION_PICK_IMAGES)
             if limit > 1:
-                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                # Not putExtra(name, limit): of its versions for numbers pyjnius takes the one for a short, and the
+                # picker, which reads an int, then closes at once.
+                extras = Bundle()
+                extras.putInt(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                intent.putExtras(extras)
         else:
             intent = Intent(Intent.ACTION_GET_CONTENT)
             intent.setType("image/*")
             intent.addCategory(Intent.CATEGORY_OPENABLE)
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
-        _pending[GALLERY_REQUEST] = (done, None)
+        _pending[GALLERY_REQUEST] = (done, reading, None)
         PythonActivity.mActivity.startActivityForResult(intent, GALLERY_REQUEST)
-    except Exception as error:  # pragma: no cover
+    except Exception as error:
         log.warning("photo picker failed: %s", type(error).__name__)
         done([], "The photos could not be opened.")
 
 
 def read_in_background(read: Callable[[], list[bytes]], done: Callable[[list[bytes], str | None], None],
-                       problem: str | None = None) -> None:
-    """done(read(), problem) on a thread of its own: a photo that is only in the cloud is downloaded while it is
-    read, which would freeze Android's main thread. (pyjnius detaches the thread from Java when it ends.)"""
+                       reading: Callable[[], None], problem: str | None = None) -> None:
+    """reading() at once, then done(read(), problem) on a thread of its own: a photo that is only in the cloud is
+    downloaded while it is read, which would freeze Android's main thread. (pyjnius detaches the thread from Java when
+    it ends.)"""
+    reading()
+
     def work():
         try:
             photos, said = read(), problem
@@ -281,7 +292,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
     lasts as long as the activity), the files are read in the background."""
     if request not in _pending:
         return
-    done, camera = _pending.pop(request)
+    done, reading, camera = _pending.pop(request)
     try:
         if request == CAMERA_REQUEST:
             uri, name = camera
@@ -291,7 +302,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
                     return [_read(uri)] if result == RESULT_OK else []
                 finally:
                     _discard_camera_entry(uri.toString(), name)  # not kept in the gallery
-            read_in_background(camera_photo, done)
+            read_in_background(camera_photo, done, reading if result == RESULT_OK else lambda: None)
             return
         if result != RESULT_OK or intent is None:
             done([], None)
@@ -302,7 +313,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
             uris = [clip.getItemAt(i).getUri() for i in range(clip.getItemCount())]
         elif intent.getData() is not None:
             uris = [intent.getData()]
-        read_in_background(lambda: [_read(uri) for uri in uris[:2]], done,
+        read_in_background(lambda: [_read(uri) for uri in uris[:2]], done, reading,
                            "At most two photos: the first two are used." if len(uris) > 2 else None)
     except Exception as error:
         log.warning("reading a photo failed: %s", type(error).__name__)
@@ -332,7 +343,7 @@ def _read(uri) -> bytes:  # pragma: no cover - phone only
             os.remove(path)
 
 
-# --- Leftovers of a camera photo after Android closed the app ------------------------------------------------------------
+# --- Leftovers of a camera photo after Android closed the app -------------------------------------------------------
 # Plain Python (the tests check it on a computer); the phone gives the private folders and the MediaStore deletion.
 CAMERA_RECORD = "camera-entries.json"  # in the app's private files: the entries made for the camera, not yet deleted
 _record = threading.Lock()  # the record is changed by the screen's thread and by the one that reads a photo
@@ -363,7 +374,7 @@ def _write_camera_entries(directory: str, entries: list[dict]) -> None:
 def remember_camera_entry(directory: str, uri: str, name: str) -> None:
     """Before the camera opens: the entry made for it, so it can still be deleted if the app is closed meanwhile."""
     with _record:
-        _write_camera_entries(directory, camera_entries(directory) + [{"uri": uri, "name": name}])
+        _write_camera_entries(directory, [*camera_entries(directory), {"uri": uri, "name": name}])
 
 
 def forget_camera_entry(directory: str, uri: str) -> None:
@@ -388,10 +399,8 @@ def clean_leftovers(directory: str, cache: str, delete_entry: Callable[[str, str
         names = []
     for name in names:
         if TEMPORARY.fullmatch(name):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(os.path.join(cache, name))
-            except OSError:
-                pass
 
 
 def _private_dir() -> str:  # pragma: no cover - phone only

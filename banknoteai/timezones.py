@@ -31,8 +31,8 @@ def matching(text: str, limit: int = 60) -> list[str]:
 def show(value: str | None, zone: str | None) -> str:
     """"19 Dec 2026, 19:05 CET" from the server's ISO time; in UTC if the zone cannot be read."""
     try:
-        moment = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        moment = datetime.fromisoformat(value or "")
+    except ValueError:
         return ""
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)

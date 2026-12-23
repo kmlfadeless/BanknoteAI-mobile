@@ -68,7 +68,7 @@ def _opened(data: bytes):
     if data.startswith(b"\xff\xd8\xff"):
         # Not Image.open: Pillow's own limit there (kept for everything else) is below 200 megapixels. A photo with
         # a second picture inside (MPO: depth, HDR) opens as its main picture.
-        image = JpegImageFile(io.BytesIO(data))
+        image: Image.Image = JpegImageFile(io.BytesIO(data))
         limit = MAX_WHOLE_PIXELS if image.info.get("progressive") else MAX_JPEG_PIXELS
     else:
         image = Image.open(io.BytesIO(data), formats=("PNG", "WEBP"))

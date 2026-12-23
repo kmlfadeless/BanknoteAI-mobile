@@ -1,0 +1,5 @@
+# Only what the two images copy: never .env, keys/ or dist/. The containers get the app as a mount.
+*
+!pyproject.toml
+!uv.lock
+!ci/build-apk.sh

@@ -1,6 +1,11 @@
 """The parts without Kivy: the sign-in link, the message markup, what a phase shows, photos, the token file."""
 
+import contextlib
 import io
+import resource
+import struct
+import time
+import zlib
 
 import pytest
 from PIL import Image
@@ -44,15 +49,20 @@ def test_markup_shows_bold_and_https_links_and_nothing_else_as_markup():
 
 
 def test_what_each_phase_shows():
-    kind = chatlogic.controls("choose_kind", False)
-    assert kind.kind and not kind.composer
-    method = chatlogic.controls("choose_method", False)
-    assert method.method and not method.composer
-    assert chatlogic.controls("describe", True).method and not chatlogic.controls("describe", False).method
-    period = chatlogic.controls("choose_era", False)
-    assert period.period and period.composer and period.composer_enabled
-    photo = chatlogic.controls("await_photos", False)
-    assert photo.photo_panel and photo.composer and not photo.composer_enabled
+    kind = chatlogic.controls("choose_kind", False, True)
+    assert kind.kind and not kind.composer and not kind.photos
+    period = chatlogic.controls("choose_era", False, True)
+    assert period.period and period.composer and not period.photos
+    for phase, offered, compact in (("describe", True, False), ("describe", False, True),
+                                    ("await_photos", False, False), ("choose_method", False, False)):
+        item = chatlogic.controls(phase, offered, True)
+        assert item.photos and item.composer and item.compact is compact and not item.kind
+        assert not chatlogic.controls(phase, offered, False).photos  # no photos on this server: words only
+    assert not chatlogic.controls("results", False, True).photos and chatlogic.controls("results", False, True).composer
+    hints = [chatlogic.text_hint(chatlogic.controls("describe", *switches))
+             for switches in ((True, True), (False, True), (True, False))]
+    assert hints == ["Add photos above, describe it here, or both…", "Answer here, or add photos above…",
+                     "Describe the banknote or coin…"]
     listed = {"picker": {"items": []}}
     assert chatlogic.active_picker(listed, "results") and not chatlogic.active_picker(listed, "describe")
     assert chatlogic.last_list_index([{"picker": 1}, {"text": "x"}, {"card": 1}, {"text": "y"}]) == 2
@@ -76,7 +86,9 @@ def test_usage_and_labels_as_on_the_website():
 
 
 def test_send_says_how_many_photos_it_sends():
-    assert [chatlogic.send_label(n) for n in (0, 1, 2)] == ["Send photo", "Send photo", "Send 2 photos"]
+    assert [chatlogic.send_label(n, "") for n in (0, 1, 2)] == ["Send", "Send photo", "Send 2 photos"]
+    assert [chatlogic.send_label(n, "a red note") for n in (0, 1, 2)] == ["Send"] * 3
+    assert chatlogic.send_label(1, "  \n") == "Send photo"
 
 
 def test_the_next_chats_are_asked_for_near_the_end_of_the_list():
@@ -188,7 +200,7 @@ def test_a_200_megapixel_jpeg_is_decoded_small(monkeypatch):
     limit = Image.MAX_IMAGE_PIXELS
     ready = Image.open(io.BytesIO(photos.prepare(out.getvalue())))
     assert ready.size == (2048, 1536) and decoded[0] == (4080, 3060)
-    assert Image.MAX_IMAGE_PIXELS == limit  # Pillow's own protection stays as it was
+    assert limit == Image.MAX_IMAGE_PIXELS  # Pillow's own protection stays as it was
 
 
 @pytest.mark.parametrize("fmt, save", [("JPEG", {}), ("JPEG", {"progressive": True}), ("PNG", {}), ("WEBP", {})])
@@ -197,8 +209,37 @@ def test_a_photo_over_the_limit_is_refused_in_plain_words_before_it_is_decoded(m
     monkeypatch.setattr(photos, "MAX_WEBP_PIXELS", 999)
     monkeypatch.setattr(photos, "MAX_JPEG_PIXELS", 999 if not save else 10 ** 6)
     monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: pytest.fail("decoded"))
-    with pytest.raises(photos.PhotoProblem, match="^This photo is too large to open"):
+    with pytest.raises(photos.PhotoProblem, match=r"^This photo is too large to open"):
         photos.prepare(_four_colours((100, 100), fmt, **save))
+
+
+def png_chunk(kind, content):
+    return struct.pack(">I", len(content)) + kind + content + struct.pack(">I", zlib.crc32(kind + content))
+
+
+def test_an_animated_png_with_a_huge_canvas_takes_no_memory():
+    """CVE-2026-112399 (Pillow before 13.0.0): the whole canvas was allocated before its size was checked."""
+    side = 13_000  # 169 megapixels: 676 MB
+    header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
+    first = struct.pack(">IIIIIHHBB", 0, 1, 1, 0, 0, 1, 1, 2, 0)  # a frame of one pixel; then back to what was before
+    data = (b"\x89PNG\r\n\x1a\n" + header + png_chunk(b"acTL", struct.pack(">II", 2, 0)) + png_chunk(b"fcTL", first)
+            + png_chunk(b"IDAT", zlib.compress(bytes(5))) + png_chunk(b"IEND", b""))
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    with pytest.raises(photos.PhotoProblem, match="too large"):
+        photos.prepare(data)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 100_000  # KB
+
+
+def test_repeated_exif_headers_in_a_png_take_no_time():
+    """CVE-2026-96643 (Pillow before 13.0.0): each header copied all the rest again."""
+    plain = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(plain, "PNG")
+    data = plain.getvalue()
+    end = data.index(b"IDAT") - 4
+    started = time.process_time()
+    with contextlib.suppress(photos.PhotoProblem):  # refused or not, but at once
+        photos.prepare(data[:end] + png_chunk(b"eXIf", b"Exif\x00\x00" * 200_000) + data[end:])
+    assert time.process_time() - started < 2
 
 
 def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(monkeypatch):
@@ -208,7 +249,7 @@ def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(mo
     assert photos.prepare(webp) and "WebP" in photos.wrong_format()
     monkeypatch.setattr(WebPImagePlugin, "SUPPORTED", False)
     monkeypatch.setattr(features, "check", lambda name: name != "webp")
-    with pytest.raises(photos.PhotoProblem, match="^Please choose JPEG or PNG photos.$"):
+    with pytest.raises(photos.PhotoProblem, match=r"^Please choose JPEG or PNG photos.$"):
         photos.prepare(webp)
 
 
@@ -238,7 +279,7 @@ def test_photos_are_read_on_a_thread_of_their_own():
 
     from banknoteai import android_bridge as bridge
 
-    results = queue.Queue()
+    results, started = queue.Queue(), threading.Event()
 
     def done(photos_, problem):
         results.put((photos_, problem, threading.current_thread()))
@@ -248,13 +289,39 @@ def test_photos_are_read_on_a_thread_of_their_own():
 
     def broken():
         raise RuntimeError("java.io.FileNotFoundException: content://secret")
-    bridge.read_in_background(lambda: [b"1"], done, "At most two photos: the first two are used.")
+    bridge.read_in_background(lambda: [b"1"], done, started.set, "At most two photos: the first two are used.")
+    assert started.is_set()  # said at once: nothing is sent without the photo meanwhile
     read, problem, thread = results.get(timeout=5)
     assert read == [b"1"] and problem.startswith("At most two") and thread is not threading.current_thread()
-    bridge.read_in_background(too_large, done)
+    bridge.read_in_background(too_large, done, started.set)
     assert results.get(timeout=5)[:2] == ([], photos.TOO_LARGE)
-    bridge.read_in_background(broken, done)
+    bridge.read_in_background(broken, done, started.set)
     assert results.get(timeout=5)[:2] == ([], "The photo could not be read.")
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_the_photo_picker_gets_its_limit_as_an_int(monkeypatch, limit):
+    """putExtra(name, 2) passed a Java short: Android's picker found no valid limit and closed at once."""
+    from unittest.mock import MagicMock
+
+    from banknoteai import android_bridge as bridge
+
+    android = {name: MagicMock() for name in ("Intent", "Bundle", "MediaStore", "PythonActivity", "Build")}
+    android["Build"].SDK_INT = 35
+    for name, java_class in android.items():
+        monkeypatch.setattr(bridge, name, java_class, raising=False)
+    monkeypatch.setattr(bridge, "ANDROID", True)
+    monkeypatch.setattr(bridge, "_pending", {})
+    failed = []
+    bridge.choose_photos(lambda *result: failed.append(result), lambda: None, limit=limit)
+    intent, extras = android["Intent"].return_value, android["Bundle"].return_value
+    android["PythonActivity"].mActivity.startActivityForResult.assert_called_once_with(intent, bridge.GALLERY_REQUEST)
+    assert not failed and not intent.putExtra.called
+    if limit > 1:
+        extras.putInt.assert_called_once_with(android["MediaStore"].EXTRA_PICK_IMAGES_MAX, limit)
+        intent.putExtras.assert_called_once_with(extras)
+    else:
+        assert not intent.putExtras.called  # the picker's own default is one photo; it refuses a limit of 1
 
 
 def test_the_verifier_of_an_unfinished_sign_in_runs_out(tmp_path, monkeypatch):
@@ -280,21 +347,10 @@ def test_what_became_of_an_action_whose_answer_was_lost():
     assert outcome(view(hello, note, hello), ["a red note"], "describe", "a red note") == "missing"
     assert outcome(view(hello, ("user", "Coin"), hello, phase="choose_era"), [], "choose_kind") == "answered"
     assert outcome(view(hello, phase="choose_kind"), [], "choose_kind") == "missing"
-
-
-def test_the_tests_use_the_package_versions_of_the_apk():
-    import re
-    from importlib.metadata import version
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    [line] = re.findall(r"^requirements = (.*)$", (root / "buildozer.spec").read_text(encoding="utf-8"), re.M)
-    apk = dict(p.split("==") for p in line.split(",") if "==" in p)
-    assert {p for p in line.split(",") if "==" not in p} == {"python3", "pillow", "pyjnius", "android"}  # recipes
-    dev = dict(p.split("==") for p in (root / "requirements-dev.txt").read_text().splitlines() if "==" in p)
-    shared = set(apk) & set(dev)
-    assert {"kivy", "requests", "urllib3", "certifi", "charset-normalizer", "idna", "tzdata"} <= shared
-    assert all(apk[name] == dev[name] == version(name) for name in shared) and dev["pillow"] == version("pillow")
+    photo = ("user", "Photo: a red note")  # photos with words: two messages; photos alone: one, in the same step
+    assert outcome(view(hello, photo, note, hello), [], "describe", "a red note") == "answered"
+    assert outcome(view(hello, photo, note), [], "describe", "a red note") == "taken"
+    assert outcome(view(hello, photo, hello), [], "describe") == "answered"
 
 
 def test_the_token_and_verifier_are_kept_in_one_private_file(tmp_path):

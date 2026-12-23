@@ -1,0 +1,134 @@
+// Dependency updates by Renovate (README, "Dependency updates"). Check a change with `make renovate-check`.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"], // the Dependency Dashboard and the known monorepo groups
+  timezone: "Europe/Berlin",
+  // All of Monday: with `status-success` a pull request is opened by a later run than its branch, after CI, and
+  // Renovate opens none outside the schedule.
+  schedule: ["* * * * 1"],
+  prConcurrentLimit: 3,
+  prHourlyLimit: 0,
+  prCreation: "status-success",
+  minimumReleaseAge: "7 days",
+  automerge: false,
+  rebaseWhen: "behind-base-branch", // CI runs on the branch, not on a merge result
+  semanticCommits: "disabled",
+  labels: ["dependencies"],
+
+  // Security fixes come at once: Renovate's defaults for them ignore the schedule, the limits, the release age, the
+  // groups and the approvals below.
+  vulnerabilityAlerts: { enabled: true, labels: ["dependencies", "security"] },
+  osvVulnerabilityAlerts: true,
+
+  customManagers: [
+    {
+      description: "The packages that pip installs into the APK",
+      customType: "regex",
+      managerFilePatterns: ["/^buildozer\\.spec$/"],
+      matchStringsStrategy: "recursive",
+      matchStrings: ["(?:^|\\n)requirements = [^\\n]+", "(?<depName>[a-z0-9-]+)==(?<currentValue>[0-9.]+)"],
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "python-for-android: Python and pyjnius in the APK have the versions of its recipes",
+      customType: "regex",
+      managerFilePatterns: ["/^buildozer\\.spec$/"],
+      matchStrings: ["(?:^|\\n)p4a\\.branch = (?<currentValue>v[0-9.]+)"],
+      depNameTemplate: "kivy/python-for-android",
+      datasourceTemplate: "github-tags",
+      versioningTemplate: "loose",
+    },
+    {
+      description: "Pillow for the APK: the recipe's sha256sum has to be changed by hand",
+      customType: "regex",
+      managerFilePatterns: ["/^recipes/Pillow/__init__\\.py$/"],
+      matchStrings: ["\\n    version = \"(?<currentValue>[0-9.]+)\""],
+      depNameTemplate: "pillow",
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "libjpeg-turbo in Pillow for the APK: likewise",
+      customType: "regex",
+      managerFilePatterns: ["/^recipes/jpeg/__init__\\.py$/"],
+      matchStrings: ["\\n    version = \"(?<currentValue>[0-9.]+)\""],
+      depNameTemplate: "libjpeg-turbo/libjpeg-turbo",
+      datasourceTemplate: "github-releases",
+      versioningTemplate: "loose",
+    },
+    {
+      description: "The Android libraries",
+      customType: "regex",
+      managerFilePatterns: ["/^buildozer\\.spec$/"],
+      matchStringsStrategy: "recursive",
+      matchStrings: ["(?:^|\\n)android\\.gradle_dependencies = [^\\n]+", "(?<depName>[A-Za-z0-9_.]+:[A-Za-z0-9_.-]+):(?<currentValue>[0-9][A-Za-z0-9.-]*)"],
+      datasourceTemplate: "maven",
+      registryUrlTemplate: "https://dl.google.com/android/maven2/",
+    },
+    {
+      description: "Buildozer in the build image",
+      customType: "regex",
+      managerFilePatterns: ["/^ci/build\\.Dockerfile$/"],
+      matchStrings: ["(?<depName>[a-z0-9-]+)==(?<currentValue>[0-9.]+)"],
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "Docker images in the scripts: Gitleaks (with its digest) and the JRE that makes the upload key",
+      customType: "regex",
+      managerFilePatterns: ["/^scripts/(secrets|keystore)\\.sh$/"],
+      matchStrings: [
+        "(?:^|\\n)IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})",
+        "(?<depName>eclipse-temurin):(?<currentValue>[^\\s]+)",
+      ],
+      datasourceTemplate: "docker",
+    },
+  ],
+
+  packageRules: [
+    {
+      description: "Packages of the app: buildozer.spec and pyproject.toml must change together (a test compares them)",
+      groupName: "App packages",
+      matchFileNames: ["buildozer.spec", "pyproject.toml"],
+      matchDatasources: ["pypi"],
+    },
+    {
+      groupName: "Development tools",
+      matchManagers: ["pep621"],
+      matchDepTypes: ["dependency-groups"],
+    },
+    {
+      groupName: "Android build",
+      matchPackageNames: ["kivy/python-for-android", "buildozer", "androidx.**", "com.google.android.**"],
+      dependencyDashboardApproval: true, // CI builds no APK: try them with `make apk`
+    },
+    {
+      description: "Compiled for the APK: only versions that python-for-android's recipes and those in recipes/ can build",
+      matchPackageNames: ["kivy", "pillow", "libjpeg-turbo/libjpeg-turbo"],
+      groupName: "Android build",
+      dependencyDashboardApproval: true,
+    },
+    {
+      // The Dockerfile and requires-python change together, and only when Kivy has packages for the new version.
+      groupName: "Python",
+      matchPackageNames: ["python"],
+      minimumReleaseAge: null, // tags like 3.13-slim are pushed again every few days
+      dependencyDashboardApproval: true,
+    },
+    {
+      // "==3.13.*" becomes "==3.14.*", not one exact release.
+      matchDepTypes: ["requires-python"],
+      versioning: "pep440",
+      rangeStrategy: "replace",
+    },
+    {
+      // ghcr.io gives no release dates, so nothing there reaches the minimum age. PyPI has the same versions, dated.
+      matchPackageNames: ["ghcr.io/astral-sh/uv"],
+      overrideDatasource: "pypi",
+      overridePackageName: "uv",
+    },
+    {
+      description: "Major updates wait for approval in the Dependency Dashboard",
+      matchUpdateTypes: ["major"],
+      dependencyDashboardApproval: true,
+    },
+  ],
+}

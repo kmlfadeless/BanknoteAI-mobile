@@ -9,7 +9,7 @@ RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 # Buildozer installs python-for-android's own packages into this environment (no --user with VIRTUAL_ENV set).
 ENV VIRTUAL_ENV=/opt/buildozer PATH=/opt/buildozer/bin:$PATH
-RUN python3 -m venv /opt/buildozer && pip install --no-cache-dir buildozer==1.6.0 setuptools
+RUN python3 -m venv /opt/buildozer && pip install --no-cache-dir buildozer==1.6.0 setuptools==84.2.1
 # The SDK, the NDK, Gradle and the compiled recipes live in /cache (a volume locally, the Actions cache in CI).
 ENV HOME=/cache/home BUILDOZER_BUILD_DIR=/cache/build BUILDOZER_BIN_DIR=/cache/bin
 WORKDIR /app

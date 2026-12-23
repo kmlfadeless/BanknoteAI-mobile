@@ -5,7 +5,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+ASKS_FOR_ITEM = ("choose_method", "describe", "await_photos")  # photos, words or both are taken (BEFORE_RESULTS)
 AFTER_RESULTS = ("results", "selected")
+# The answers to "photo_question": the photo and the customer's words contradict each other. Sent as ordinary messages,
+# in exactly these words.
+PHOTO_ANSWERS = ("The photo is right", "My description is right")
 KINDS = (("banknote", "Banknote"), ("coin", "Coin"))
 PERIODS = (("modern", "Modern (last 25 years)"), ("historical", "Historical"), ("unknown", "Unknown"))
 # The choices ticked above Banknote / Coin (both off): More details opened, where to buy shown, without a tap.
@@ -15,22 +19,26 @@ WANTS = (("history", "Tell me about its history"), ("buy", "I want to buy one: s
 @dataclass(frozen=True)
 class Controls:
     kind: bool  # Banknote / Coin
-    method: bool  # By photo / By description
     period: bool  # Modern / Historical / Unknown
-    photo_panel: bool  # the upload step: take or choose one or two photos
-    composer: bool  # the text box and Send are shown
-    composer_enabled: bool  # the text box takes text (off in the upload step: Send sends the photos then)
+    photos: bool  # the panel to take or choose one or two photos
+    compact: bool  # that panel in brief: beside a question that needs no photo
+    composer: bool  # the text box and Send
 
 
-def controls(phase: str | None, photo_offered: bool) -> Controls:
-    """Kind: only its buttons. Period: its buttons and the text box (for typing the years). Before the first
-    description: By photo / By description, and the text box. The upload step: the photo panel, the text box off and
-    Send as "Send photo" (send_label)."""
-    method = phase == "choose_method" or (phase == "describe" and photo_offered)
-    awaiting = phase == "await_photos"
-    return Controls(kind=phase == "choose_kind", method=method, period=phase in ("choose_period", "choose_era"),
-                    photo_panel=awaiting, composer=phase not in ("choose_kind", "choose_method"),
-                    composer_enabled=not awaiting)
+def controls(phase: str | None, photo_offered: bool, photos_available: bool) -> Controls:
+    """Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. While the item is
+    asked for: the photo panel and the text box, for photos, words or both; the panel is large for the first message
+    (photo_offered) and when a photo is asked for."""
+    photos = photos_available and phase in ASKS_FOR_ITEM
+    return Controls(kind=phase == "choose_kind", period=phase in ("choose_period", "choose_era"), photos=photos,
+                    compact=photos and phase == "describe" and not photo_offered, composer=phase != "choose_kind")
+
+
+def text_hint(shown: Controls) -> str:
+    """What the empty text box says."""
+    if not shown.photos:
+        return "Describe the banknote or coin…"
+    return "Answer here, or add photos above…" if shown.compact else "Add photos above, describe it here, or both…"
 
 
 def active_picker(message: dict, phase: str | None) -> bool:
@@ -49,7 +57,8 @@ def plain(text: str | None) -> str:
 
 
 def customer_messages(messages: list[dict]) -> list[str]:
-    """What the customer said, in order. The server adds exactly one such message for every action it carries out."""
+    """What the customer said, in order. The server adds one such message for every action it carries out, and two for
+    photos sent with words: what it read from the photos, then the words."""
     return [plain(m.get("text")) for m in messages if m.get("role") == "user"]
 
 
@@ -68,6 +77,14 @@ def turn_outcome(view: dict, asked: list[str], phase: str | None, text: str = ""
     return "taken" if messages and messages[-1].get("role") == "user" else "answered"
 
 
+def price_text(usage: dict) -> str:
+    """"about": estimated, not reported by the provider for every call."""
+    if usage.get("cost_usd") is None:
+        return "price unknown"
+    exact = usage.get("cost_source") == "provider" and usage.get("cost_complete")
+    return f"{'' if exact else 'about '}${usage['cost_usd']:.4f}"
+
+
 def usage_line(usage: dict | None) -> str:
     """What a reply cost: model calls, tokens, price ("about" for an estimate), catalog requests."""
     if not usage:
@@ -79,11 +96,8 @@ def usage_line(usage: dict | None) -> str:
     tokens = (usage.get("tokens_in") or 0) + (usage.get("tokens_out") or 0)
     if tokens:
         parts.append(f"{tokens:,} tokens")
-    if usage.get("cost_usd") is not None:
-        exact = usage.get("cost_source") == "provider" and usage.get("cost_complete")
-        parts.append(f"{'' if exact else 'about '}${usage['cost_usd']:.4f}")
-    elif calls:
-        parts.append("price unknown")
+    if usage.get("cost_usd") is not None or calls:
+        parts.append(price_text(usage))
     requests = usage.get("catalog_requests") or 0
     if requests:
         parts.append(f"{requests} catalog request{'s' if requests > 1 else ''}")
@@ -104,8 +118,10 @@ def mine_text(picker: dict, number: int, kind: str | None) -> tuple[str, bool]:
     return text, saving
 
 
-def send_label(photos: int) -> str:
-    """Send in the upload step: what it sends ("Send photo" also while none is chosen yet, and then off)."""
+def send_label(photos: int, text: str) -> str:
+    """Send says when it sends photos alone; with words it is "Send", as for words alone."""
+    if not photos or text.strip():
+        return "Send"
     return f"Send {photos} photos" if photos > 1 else "Send photo"
 
 

@@ -5,14 +5,13 @@ package.domain = dev.lozhkin
 source.dir = .
 source.include_exts = py,png,xml,ttf,txt
 source.include_patterns = assets/*.png,assets/*.ttf,assets/*.txt
-source.exclude_patterns = requirements-dev.txt
-source.exclude_dirs = tests,bin,.buildozer,.github,.venv,ci,scripts,dist,keys,.idea
+source.exclude_dirs = tests,bin,.buildozer,.github,.venv,.venv-hooks,ci,scripts,recipes,dist,keys,.idea
 version.regex = __version__ = ["'](.*)["']
 version.filename = %(source.dir)s/banknoteai/__init__.py
-# python3, kivy, pillow (shrinking photos before upload), pyjnius and android are built from python-for-android's own
-# recipes, in the versions of its release below (p4a.branch). The others are plain Python packages that pip installs:
+# python3, kivy, pyjnius and android are built from python-for-android's own recipes, in the versions of its release
+# below (p4a.branch); pillow (shrinking photos before upload) from the newer one in recipes/. The others are plain Python packages that pip installs:
 # without a version here it would take the newest one of the day. The app does not use chardet, filetype, six, setuptools:
-# the recipes of kivy and pyjnius bring them. The same versions are in requirements-dev.txt, for the tests.
+# the recipes of kivy and pyjnius bring them. The same versions are in pyproject.toml, for the tests.
 requirements = python3,kivy==2.3.1,pillow,pyjnius,android,requests==2.34.2,urllib3==2.8.1,certifi==2026.11.20,charset-normalizer==3.5.3,idna==3.22,tzdata==2026.6,chardet==7.7.0,filetype==1.2.0,six==1.17.0,setuptools==84.2.1
 icon.filename = %(source.dir)s/assets/icon.png
 presplash.filename = %(source.dir)s/assets/presplash.png
@@ -39,9 +38,10 @@ android.gradle_dependencies = androidx.browser:browser:1.8.0,androidx.credential
 android.enable_androidx = True
 android.release_artifact = apk
 android.debug_artifact = apk
-# Pinned, so a build does not change when python-for-android does (its recipes: Python 3.14.2, Pillow 11.3.0,
-# pyjnius 1.7.0).
+# Pinned, so a build does not change when python-for-android does (its recipes: Python 3.14.2, pyjnius 1.7.0).
 p4a.branch = v2026.05.09
+# Instead of its own: Pillow and libjpeg-turbo, whose versions there have known security holes.
+p4a.local_recipes = ./recipes
 
 [buildozer]
 # Overridden in the build image (BUILDOZER_BUILD_DIR, BUILDOZER_BIN_DIR), so the build stays out of the source.

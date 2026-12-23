@@ -19,7 +19,7 @@ for name in KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
     [ -n "${!name:-}" ] || { echo "$name is not set (see .env.example)" >&2; exit 1; }
 done
 [ -f "$KEYSTORE_FILE" ] || { echo "No keystore file at KEYSTORE_FILE" >&2; exit 1; }
-keystore=$(cd "$(dirname "$KEYSTORE_FILE")" && pwd -W 2>/dev/null || pwd)/$(basename "$KEYSTORE_FILE")
+keystore=$(cd "$(dirname "$KEYSTORE_FILE")" && { pwd -W 2>/dev/null || pwd; })/$(basename "$KEYSTORE_FILE")
 app=$(pwd -W 2>/dev/null || pwd)
 # Where the SDK, the NDK and the compiled recipes are kept between builds: a Docker volume, or a folder in CI.
 cache=${BUILD_CACHE:-banknoteai-android-build}

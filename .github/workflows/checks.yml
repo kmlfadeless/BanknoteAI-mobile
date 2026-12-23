@@ -1,0 +1,107 @@
+name: Checks
+
+# The secret scan, the tests and the code checks.
+#   pull request to main, push to main   always
+#   push to renovate/**                  Renovate opens its pull request only when these passed
+#   called by release.yml                before an APK is published
+on:
+  push:
+    branches: [main, "renovate/**"]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request or a renovate/** branch replaces its running checks; main and a release are never
+# cancelled.
+concurrency:
+  group: checks-${{ github.ref }}-${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/renovate/')) && 'latest' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # A pull request from a renovate/** branch of this repository was checked by the push of the same commit.
+  secrets:
+    name: Secrets (all commits)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      !startsWith(github.head_ref, 'renovate/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # every commit is scanned
+          persist-credentials: false
+      - name: Gitleaks (redacted)
+        run: sh scripts/secrets.sh history
+
+  test:
+    name: Tests and code checks
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      !startsWith(github.head_ref, 'renovate/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DOCKER_BUILD_SUMMARY: "false"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      TEST_IMAGE_READY: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Only with Docker's containerd image store can a build use the layer cache below.
+      - name: Use Docker's containerd image store
+        run: |
+          set -euo pipefail
+          config=/etc/docker/daemon.json
+          { sudo cat "${config}" 2> /dev/null || echo '{}'; } |
+            jq '.features["containerd-snapshotter"] = true' > "${RUNNER_TEMP}/daemon.json"
+          sudo install -m 644 "${RUNNER_TEMP}/daemon.json" "${config}"
+          sudo systemctl restart docker
+
+      # The packages are installed again only when uv.lock, pyproject.toml, the Dockerfile or the base image changes.
+      # Only main writes the cache: the other branches and the tags can read it.
+      - name: Build the test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ci/test.Dockerfile
+          pull: true
+          load: true
+          provenance: false
+          tags: banknoteai-mobile-test
+          cache-from: type=gha
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,ignore-error=true' || '' }}
+
+      # At the same time; all of them finish, also after one that failed.
+      #   blocking   the tests; lint (Ruff, ShellCheck, actionlint, duplicated code, types)
+      #   advisory   the quality report and the dependency audit, on the run's summary page
+      - name: Tests and code checks
+        run: |
+          set +e -uo pipefail
+          check() {
+            name=$1; shift
+            docker run --rm -v "${PWD}:/app:ro" "$@" > "${RUNNER_TEMP}/${name}.log" 2>&1
+            echo "$?" > "${RUNNER_TEMP}/${name}.exit"
+          }
+          check lint --network none banknoteai-mobile-test sh scripts/check.sh lint &
+          check report --network none banknoteai-mobile-test sh scripts/check.sh report &
+          check audit banknoteai-mobile-test sh scripts/check.sh audit &
+          failed=0
+          sh scripts/test.sh || { echo "::error::the tests failed"; failed=1; }
+          wait
+          code() { cat "${RUNNER_TEMP}/$1.exit" 2> /dev/null || echo "did not run"; }
+
+          cat "${RUNNER_TEMP}/lint.log"
+          [ "$(code lint)" = 0 ] || { echo "::error::a code check failed"; failed=1; }
+          for part in "report:Quality report" "audit:Dependency audit"; do
+            { echo "## ${part#*:} (advisory)"; echo '```'; cat "${RUNNER_TEMP}/${part%%:*}.log"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          done
+          [ "$(code audit)" = 0 ] || echo "::warning::pip-audit reported vulnerabilities or could not run: see the summary"
+          exit "${failed}"

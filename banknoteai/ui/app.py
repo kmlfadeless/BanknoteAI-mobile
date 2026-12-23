@@ -16,8 +16,14 @@ from banknoteai import android_bridge
 from banknoteai.api import Api
 from banknoteai.pkce import code_from_link
 from banknoteai.storage import Storage
-from banknoteai.ui import widgets
-from banknoteai.ui.widgets import ASSETS, IconButton, Row
+from banknoteai.ui.background import run
+from banknoteai.ui.chat_screen import ChatScreen
+from banknoteai.ui.chats import ChatsScreen
+from banknoteai.ui.pictures import close_photo_viewer, forget_pictures
+from banknoteai.ui.saved import FoundScreen, PhotosScreen
+from banknoteai.ui.settings import SettingsScreen
+from banknoteai.ui.sign_in import SignInScreen
+from banknoteai.ui.widgets import ASSETS, GREEN, GREEN_SOFT, PAPER, IconButton, Row
 
 MENU = (("chats", "Chats"), ("found", "Found"), ("photos", "My photos"), ("settings", "Settings"))
 MENU_HEIGHT = 58
@@ -28,16 +34,13 @@ EXPIRED = "Please sign in again: your sign-in has expired or is no longer valid.
 class BanknoteApp(App):
     title = "BanknoteAI"
     icon = os.path.join(ASSETS, "icon.png")
-    session = 0  # +1 at every sign-in and sign-out: answers to an earlier session's calls are dropped (widgets.run)
+    session = 0  # +1 at every sign-in and sign-out: answers to an earlier session's calls are dropped (background.run)
     removing_account = False  # while "Remove my account" runs: the server ends the sign-in on purpose
     exchanging: str | None = None  # the code of the sign-in link being exchanged for a token
     back_to = "chats"  # where a chat's Back returns: the chat list, or the Found or My photos page it was opened from
 
     def build(self):
-        from banknoteai.ui.chat_screen import ChatScreen
-        from banknoteai.ui.pages import ChatsScreen, FoundScreen, PhotosScreen, SettingsScreen, SignInScreen
-
-        Window.clearcolor = widgets.PAPER
+        Window.clearcolor = PAPER
         Window.softinput_mode = "below_target"  # the text box stays above the keyboard
         Window.bind(on_keyboard=self._key)
         self.storage = Storage(self.user_data_dir)
@@ -84,7 +87,7 @@ class BanknoteApp(App):
                 self.storage.timezone = zone
                 if self.screens.current in ("chats", "photos"):  # the pages that show times
                     self.screens.current_screen.again()  # My photos stays on its page
-        widgets.run(self.api.settings, loaded, lambda _error: None)
+        run(self.api.settings, loaded, lambda _error: None)
 
     def asset(self, name: str) -> str:
         return os.path.join(ASSETS, name)
@@ -102,8 +105,8 @@ class BanknoteApp(App):
         self.menu.show(signed_in)
         current = self.back_to if name == "chat" else name
         for menu_name, button in self.menu_buttons.items():
-            button.fill = widgets.GREEN if menu_name == current else widgets.GREEN_SOFT
-            button.color = (1, 1, 1, 1) if menu_name == current else widgets.GREEN
+            button.fill = GREEN if menu_name == current else GREEN_SOFT
+            button.color = (1, 1, 1, 1) if menu_name == current else GREEN
         screen.open(**kwargs)
 
     def back(self) -> None:
@@ -117,7 +120,10 @@ class BanknoteApp(App):
             return False
         if self.screens.current in ("chats", "signin"):
             return False
-        self.back() if self.screens.current == "chat" else self.go("chats")
+        if self.screens.current == "chat":
+            self.back()
+        else:
+            self.go("chats")
         return True
 
     # --- Sign-in ---------------------------------------------------------------------------------------------------
@@ -157,7 +163,7 @@ class BanknoteApp(App):
                 return
             self.end_browser_sign_in(verifier)
             screen.show(str(error))
-        widgets.run(lambda: self.api.exchange(code, verifier), lambda _user: self.signed_in(), failed)
+        run(lambda: self.api.exchange(code, verifier), lambda _user: self.signed_in(), failed)
 
     def exchange_again(self, code: str, verifier: str, until: float) -> None:
         if time.time() < until and self.storage.verifier == verifier:
@@ -198,8 +204,8 @@ class BanknoteApp(App):
         answer, and the screens and the pictures in memory are emptied."""
         self.session += 1
         self.exchanging = None
-        widgets.forget_pictures()
-        widgets.close_photo_viewer()
+        forget_pictures()
+        close_photo_viewer()
         self.back_to = "chats"
         for screen in self.screens.screens:
             if hasattr(screen, "reset"):
