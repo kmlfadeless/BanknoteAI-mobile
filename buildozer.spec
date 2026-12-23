@@ -35,8 +35,9 @@ android.manifest.intent_filters = intent_filters.xml
 android.manifest.launch_mode = singleTask
 # Links and the browser sign-in open in a tab inside the app (Custom Tabs); singleTask closes it when the sign-in
 # link comes back. browser stays below 1.9: from there it needs android.api 36, which also changes how Android treats
-# the app. The one-tap sign-in uses Credential Manager with Google's ID token option.
-android.gradle_dependencies = androidx.browser:browser:1.8.0,androidx.credentials:credentials:1.6.0,androidx.credentials:credentials-play-services-auth:1.6.0,com.google.android.libraries.identity.googleid:googleid:1.2.1
+# the app. The one-tap sign-in uses Credential Manager with Google's ID token option: newer versions of these three
+# add permissions for fingerprints, which the app does not need.
+android.gradle_dependencies = androidx.browser:browser:1.8.0,androidx.credentials:credentials:1.3.0,androidx.credentials:credentials-play-services-auth:1.3.0,com.google.android.libraries.identity.googleid:googleid:1.1.1
 android.enable_androidx = True
 android.release_artifact = apk
 android.debug_artifact = apk
