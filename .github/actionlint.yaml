@@ -1,0 +1,4 @@
+# actionlint 1.7.12 does not know this runner of GitHub yet. Remove the file once a newer version does.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
