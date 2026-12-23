@@ -1,7 +1,7 @@
 # BanknoteAI for Android
 
-The Android app of [BanknoteAI](https://banknote.lozhkin.dev): find a banknote or coin by description or by photo,
-with the camera or from the gallery. Written in Python with [Kivy](https://kivy.org); it uses the website's `/api/`
+The Android app of [BanknoteAI](https://banknote.lozhkin.dev): find a banknote or coin by description, by photo (with
+the camera or from the gallery), or both. Written in Python with [Kivy](https://kivy.org); it uses the website's `/api/`
 calls, so everything (search, limits, data rules) stays on the website. Android 10 or newer.
 
 ## How it works
@@ -46,8 +46,8 @@ signing out closes the viewer. A photo removed meanwhile says so.
 **Lost answers.** The server finishes an answer and keeps it with the chat even when the phone has lost its connection
 meanwhile. So when an answer does not arrive, the app does not offer the old step again: it asks the server whether it
 is still at work (every 3 seconds, for up to 3 minutes; three times without a connection), then shows the chat as the
-server has it. Nothing is ever sent again by itself. A text that never arrived comes back into the text box, and the
-photos stay chosen while the server still waits for them; what the server has is not given back. If the check itself
+server has it. Nothing is ever sent again by itself. A text that never arrived comes back into the text box, and photos
+that never arrived stay chosen, both together if they were sent together; what the server has is not given back. If the check itself
 fails, Check again does it once more, also after the chat was left and opened again. A step the server refuses because
 the chat has moved on (409) loads the chat again too. A request that was never sent (offline) needs no check: the
 buttons come back at once. Nothing can be sent while a chat is loading.
@@ -59,10 +59,16 @@ then 20 for a page, 60 to 90 for the catalog and pictures, 180 for the assistant
 exchanged for the token, Try again uses the same code for as long as the website accepts it (2 minutes); a refused
 code ends that sign-in. An unfinished sign-in is forgotten after 15 minutes.
 
-**Sending photos.** In the photo step (the chat asks for a photo: after By photo, or later when the assistant asks
-for another side) the text box is off and its Send button sends the photos: "Send photo" or "Send 2 photos" in green,
-off until a photo is chosen and again when all are removed, "Sending…" until the answer comes (a second tap sends
-nothing). "Describe instead" switches to a description. After the photo step Send sends text again.
+**Photos, words or both.** While the chat asks for the item, one or two photos and a description can be sent together
+with the one Send button, or either alone, as on the website. The photo panel is large for the first message and when
+the assistant asks for a photo, and in brief beside its other questions. Send turns green once a photo is chosen and
+says "Send photo" or "Send 2 photos" when there are no words; it is off, as "Sending…", until the answer comes. Photos
+and words are one request (`POST /api/chat/<id>/photo` with `photos` and `text`); the server keeps them as two messages,
+what it read from the photos and the customer's words, and the chat shows them so.
+
+When the two contradict each other, the server asks which is right (`photo_question`, also after the chat is opened
+again). "The photo is right" and "My description is right" send exactly these words as a message; the correct details
+can be typed instead.
 
 **Photos.** The camera app takes the picture into a new gallery entry that this app creates; the app reads it and
 deletes it at once, so it does not stay in the gallery. If Android closes the app while the camera is open, the app

@@ -30,7 +30,7 @@ def test_a_chat_shows_its_messages_lists_and_buttons(app):
     assert ("mark_mine", ("c1", 1, 3), {}) in app.api.calls
     assert "Number 1 is my banknote" in texts(screen) and "OK" in texts(screen) and "1 AI call" in texts(screen)
     assert not buttons(screen, "Confirm match")  # the list is locked: the chat moved on
-    assert screen.title.text == "New title" and buttons(screen, "By photo")
+    assert screen.title.text == "New title" and buttons(screen, "Choose photos")
 
 
 def test_details_and_printing_figures_are_asked_only_on_a_tap(app):
@@ -70,7 +70,9 @@ def test_the_photo_step_sends_prepared_photos(app):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
     app.go("chat", chat_id="c1")
-    assert screen.input.disabled and buttons(screen, "Choose photos") and screen.send_button.disabled
+    assert not screen.composer.disabled and buttons(screen, "Choose photos")
+    screen.send()
+    assert not [c for c in app.api.calls if c[0] in ("send", "submit_photos")]  # nothing chosen, nothing typed
     photo = io.BytesIO()
     Image.new("RGB", (4000, 3000)).save(photo, "JPEG")
     screen.photo_step.received([photo.getvalue()], None)
@@ -81,8 +83,8 @@ def test_the_photo_step_sends_prepared_photos(app):
     Clock.tick()
     assert "Please choose JPEG, PNG or WebP photos." in texts(screen)
     press(screen, "Send photo")
-    _name, (chat_id, sent), _ = next(c for c in app.api.calls if c[0] == "submit_photos")
-    assert chat_id == "c1" and len(sent) == 1 and Image.open(io.BytesIO(sent[0])).size == (2048, 1536)
+    _name, (chat_id, sent, text), _ = next(c for c in app.api.calls if c[0] == "submit_photos")
+    assert chat_id == "c1" and text == "" and len(sent) == 1 and Image.open(io.BytesIO(sent[0])).size == (2048, 1536)
     assert screen.photo_step.photos == []
 
 
@@ -756,68 +758,148 @@ def test_my_photos_come_in_pages_with_their_small_copies(app):
     assert not [c for c in app.api.calls if c[0] == "image" and "/thumb" not in c[1][0]]  # never the full photo
 
 
-# --- Send is the one button that sends the photos -------------------------------------------------------------------
-def test_send_turns_into_send_photo_in_the_upload_step(app):
+# --- Photos, words or both with the one Send button -------------------------------------------------------------------
+def test_send_says_what_it_sends(app):
     from kivy.clock import Clock
 
     from banknoteai.ui.widgets import AppButton
 
+    def choose():
+        screen.photo_step.received([a_photo()], None)
+        Clock.tick()
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
     app.go("chat", chat_id="c1")
-    send = screen.send_button
-    assert send.disabled and send.text == "Send photo" and screen.input.disabled
-    assert not buttons(screen, "Search") and buttons(screen, "Describe instead")
-    assert "Ctrl" not in screen.input.hint_text
-    screen.photo_step.received([a_photo()], None)
-    Clock.tick()
-    assert not send.disabled and send.text == "Send photo"
-    assert list(send.fill) == list(AppButton.COLOURS["confirm"][0])  # the green of the confirm buttons
-    screen.photo_step.received([a_photo()], None)
-    Clock.tick()
-    assert send.text == "Send 2 photos" and not send.disabled
+    send, green, usual = screen.send_button, AppButton.COLOURS["confirm"][0], AppButton.COLOURS["primary"][0]
+    assert send.text == "Send" and list(send.fill) == list(usual) and not screen.composer.disabled
+    assert not buttons(screen, "Describe instead") and not buttons(screen, "By description")
+    choose()
+    assert send.text == "Send photo" and list(send.fill) == list(green)
+    screen.input.text = "a red note"
+    assert send.text == "Send" and list(send.fill) == list(green)  # both, as one message
+    screen.input.text = ""
+    choose()
+    assert send.text == "Send 2 photos"
     screen.photo_step.remove(0)
-    assert send.text == "Send photo" and not send.disabled
     screen.photo_step.remove(0)
-    assert send.disabled and send.text == "Send photo"
-    screen.photo_step.received([a_photo()], None)
-    Clock.tick()
+    assert send.text == "Send" and list(send.fill) == list(usual)
+    choose()
     while_sent = []
     answer = app.api.answers("submit_photos")
 
-    def submit_photos(chat_id, photos):
+    def submit_photos(_chat_id, _photos, _text):
         while_sent.append((send.disabled, send.text))
         send.dispatch("on_release")  # a second tap while the photos are on their way
         return answer
     app.api.replies["submit_photos"] = submit_photos
     send.dispatch("on_release")
     assert while_sent == [(True, "Sending…")]  # one request only
-    assert send.text == "Send" and not send.disabled and not screen.input.disabled  # the text box again
-    assert list(send.fill) == list(AppButton.COLOURS["primary"][0])
+    assert send.text == "Send" and not send.disabled and list(send.fill) == list(usual)
 
 
-def test_a_later_question_for_another_photo_uses_send_photo_too(app):
+def test_photos_and_words_go_in_one_request_and_show_as_two_messages(app):
+    from kivy.clock import Clock
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", photo_offered=True, messages=[])
+    app.go("chat", chat_id="c1")
+    assert "Add one or two photos, describe it below, or both" in texts(screen)
+    screen.input.text = "  a red note, 1990 "
+    screen.photo_step.received([a_photo(), a_photo()], None)
+    Clock.tick()
+    assert screen.input.text == "  a red note, 1990 "  # choosing photos keeps what was typed
+    app.api.replies["submit_photos"] = lambda *_args: {
+        "messages": [{"role": "assistant", "text": "Which year?"}], "phase": "describe", "kind": "banknote",
+        "user_text": "Photo: **10 dollars**", "photo_offered": False}
+    screen.send_button.dispatch("on_release")
+    [(_, (chat_id, sent, words), _)] = [c for c in app.api.calls if c[0] == "submit_photos"]
+    assert chat_id == "c1" and len(sent) == 2 and words == "a red note, 1990"
+    assert not [c for c in app.api.calls if c[0] == "send"]
+    shown = texts(screen)
+    assert shown.index("[b]10 dollars[/b]") < shown.index("a red note, 1990") < shown.index("Which year?")
+    assert screen.asked == ["Photo: **10 dollars**", "a red note, 1990"] and screen.input.text == ""
+    assert not screen.photo_step.photos and buttons(screen, "Choose photos")  # still possible, in brief
+    assert "Add one or two photos" not in texts(screen) and "not stored" in texts(screen)
+
+
+@pytest.mark.parametrize("answer", ["The photo is right", "My description is right"])
+def test_when_photo_and_words_disagree_the_customer_says_which_is_right(app, answer):
+    question = {"messages": [{"role": "assistant", "text": "The photo shows 10, you wrote 20."}], "phase": "describe",
+                "kind": "banknote", "photo_question": True}
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.api.replies["send"] = lambda _chat_id, _text: question
+    app.go("chat", chat_id="c1")
+    screen.input.text = "20 dollars"
+    screen.send_button.dispatch("on_release")
+    assert buttons(screen, "The photo is right") and buttons(screen, "My description is right")
+    press(screen, answer)
+    assert app.api.calls[-1] == ("send", ("c1", answer), {}) and screen.asked[-1] == answer
+    assert len(buttons(screen, "The photo is right")) == 1  # asked again: only the newest question has buttons
+    app.api.replies.pop("send")
+    screen.input.text = "It is 10 dollars"  # typed instead
+    screen.send_button.dispatch("on_release")
+    assert not buttons(screen, "The photo is right") and not buttons(screen, "My description is right")
+
+
+def test_the_open_question_about_photo_and_words_is_there_after_a_reload_and_a_refusal(app):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", photo_question=True,
+                        messages=[{"role": "assistant", "text": "The photo shows 10, you wrote 20."}])
+    app.go("chat", chat_id="c1")
+
+    def refused(*_args):
+        assert all(b.disabled for b in buttons(screen, "The photo is right"))
+        raise ApiError("Too many requests at once.", 429)
+    app.api.replies["send"] = refused
+    press(screen, "The photo is right")
+    [button] = buttons(screen, "The photo is right")
+    assert not button.disabled and "Too many requests" in texts(screen)
+
+
+def test_a_server_without_photos_asks_for_words_only(app):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", photo_offered=True, photos=False, messages=[])
+    app.go("chat", chat_id="c1")
+    assert not buttons(screen, "Choose photos") and screen.input.hint_text == "Describe the banknote or coin…"
+
+
+def test_photos_that_come_after_the_step_are_not_kept_for_later(app):
+    from kivy.clock import Clock
+
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="c1")
+    screen.photo_step.received([a_photo()], None)
+    Clock.tick()
+    assert screen.photo_step.photos
+    screen.show_phase("results")  # chosen, then the list came
+    assert not screen.photo_step.photos and screen.send_button.text == "Send"
+    screen.photo_step.received([a_photo()], None)
+    Clock.tick()
+    assert not screen.photo_step.photos
+
+
+def test_a_later_question_for_another_photo_takes_photos_or_words(app):
     from kivy.clock import Clock
 
     reply = {"messages": [{"role": "assistant", "text": "Could you share a photo of the back?"}],
              "phase": "await_photos", "kind": "banknote", "found_count": 0, "mine": [], "more_search": False,
              "held": True, "held_label": "Continue without another photo"}
-    answers = app.api.answers
-    app.api.answers = lambda name: reply if name == "send" else answers(name)
+    app.api.replies["send"] = lambda _chat_id, _text: reply
     app.api.view = dict(VIEW, phase="describe", messages=[])
     app.go("chat", chat_id="c1")
     screen = app.screens.get_screen("chat")
-    assert screen.send_button.text == "Send" and not screen.input.disabled  # a typed answer works here
-    screen.input.text = "a red note"
-    screen.send_button.dispatch("on_release")
-    assert ("send", ("c1", "a red note"), {}) in app.api.calls
-    assert screen.send_button.text == "Send photo" and screen.send_button.disabled
-    assert buttons(screen, "Continue without another photo") and buttons(screen, "Describe instead")
+    for words in ("a red note", "I have no other photo"):
+        screen.input.text = words
+        screen.send_button.dispatch("on_release")
+        assert app.api.calls[-1] == ("send", ("c1", words), {})
+    assert buttons(screen, "Continue without another photo") and buttons(screen, "Choose photos")
     screen.photo_step.received([a_photo()], None)
     Clock.tick()
     screen.send_button.dispatch("on_release")
-    name, (chat_id, sent), _ = app.api.calls[-1]
-    assert name == "submit_photos" and chat_id == "c1" and len(sent) == 1
+    name, (chat_id, sent, text), _ = app.api.calls[-1]
+    assert name == "submit_photos" and chat_id == "c1" and len(sent) == 1 and text == ""
 
 
 # --- A saved photo full size; Back to the page a chat was opened from -----------------------------------------------

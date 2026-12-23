@@ -1,10 +1,10 @@
 """A chat, as on the website's chat page (app/static/chat.js): the messages, the buttons of each step (banknote or coin,
-photo or description, the period), the text box, and sending. Its parts: the result lists (results.py), the photos
+the period), the text box for words, photos or both, and sending. Its parts: the result lists (results.py), the photos
 (photo_step.py), the panel shown while a request runs (working.py) and what follows a lost answer (recovery.py)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from kivy.app import App
@@ -16,11 +16,11 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
-from banknoteai.chatlogic import (KINDS, PERIODS, WANTS, active_picker, controls, customer_messages, delete_choices,
-                                  last_list_index, plain, send_label, usage_line)
+from banknoteai.chatlogic import (KINDS, PERIODS, PHOTO_ANSWERS, WANTS, active_picker, controls, customer_messages,
+                                  delete_choices, last_list_index, plain, send_label, text_hint, usage_line)
 from banknoteai.markup import to_markup
 from banknoteai.ui.background import run, while_current
-from banknoteai.ui.photo_step import PhotoStep
+from banknoteai.ui.photo_step import PhotoStep, thumbnails
 from banknoteai.ui.recovery import Recovery, Turn, problem_text
 from banknoteai.ui.results import PickerView, cards_view, offers_column, own_photos_row
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GREEN_SOFT, HISTORY_TINT, INK, MUTED, AppButton, Card,
@@ -42,12 +42,14 @@ class ChatScreen(Screen):
         self.phase: str | None = None
         self.kind: str | None = None
         self.photo_offered = self.photos_available = self.store_photos = False
+        self.shown = controls(None, False, False)  # what the step shows
         self.found_count = 0
-        self.waiting = False
+        self.waiting = self.sending_photos = False
         self.loaded = False  # the chat's messages and step are known: only then can anything be sent
         self.asked: list[str] = []  # the customer's messages in this chat, as the server has them
         self.want_boxes: dict[str, CheckBox] = {}  # the tickboxes above Banknote / Coin, while they are shown
         self.pickers: list[PickerView] = []
+        self.photo_question: Row | None = None  # the buttons for "which is right?", while it is open
         # Each opening of a chat is a new generation: an answer to a call made for an earlier one is dropped, so a
         # slow reply for chat A never lands in chat B (or in A opened again, which loads afresh).
         self.generation = 0
@@ -74,8 +76,9 @@ class ChatScreen(Screen):
         self.buttons = Column(spacing=6)
         layout.add_widget(self.buttons)
         self.composer = Row(height=64)
-        self.input = TextInput(hint_text="Describe the banknote or coin…", multiline=True, font_size=dp(15))
-        self.send_button = AppButton("Send", self.submit, size_hint_x=None, width=dp(80), height=64)
+        self.input = TextInput(hint_text=text_hint(self.shown), multiline=True, font_size=dp(15))
+        self.input.bind(text=lambda *_: self.update_send())
+        self.send_button = AppButton("Send", self.send, size_hint_x=None, width=dp(80), height=64)
         self.composer.add_widget(self.input)
         self.composer.add_widget(self.send_button)
         layout.add_widget(self.composer)
@@ -111,7 +114,8 @@ class ChatScreen(Screen):
         self.loaded, self.phase, self.title.full = False, None, ""
         self.messages.clear_widgets()
         self.buttons.clear_widgets()
-        self.pickers = []
+        self.pickers, self.photo_question = [], None
+        self.shown = controls(None, False, False)
         self.photo_step.clear()
         self.composer.disabled = True
         self.update_send()
@@ -156,7 +160,7 @@ class ChatScreen(Screen):
 
     def show_view(self, view: dict, notice: str = ""):
         self.messages.clear_widgets()
-        self.pickers, self.loaded = [], True
+        self.pickers, self.photo_question, self.loaded = [], None, True
         self.title.full = view.get("title") or "New chat"
         self.kind, self.found_count = view.get("kind"), view.get("found_count") or 0
         self.photos_available, self.store_photos = bool(view.get("photos")), bool(view.get("store_photos"))
@@ -169,8 +173,8 @@ class ChatScreen(Screen):
         if self.pickers:
             self.pickers[-1].mark_mine(view.get("mine") or [])
             self.pickers[-1].mark_not_mine(view.get("not_mine") or [])
-        if view.get("held") and self.messages.children:
-            self.show_held_button(self.messages.children[0], view.get("held_label"))
+        if self.messages.children:
+            self.show_question_buttons(self.messages.children[0], view)
         self.apply_goals(view.get("goals"))
         self.show_phase(view.get("phase"))
         if notice:
@@ -235,66 +239,49 @@ class ChatScreen(Screen):
     # --- The step's buttons -----------------------------------------------------------------------------------------
     def show_phase(self, phase):
         self.phase = phase
-        shown = controls(phase, self.photo_offered)
+        self.shown = shown = controls(phase, self.photo_offered, self.photos_available)
         if phase not in ("results", "selected"):
             self.lock_pickers()
+        if not shown.photos:
+            self.photo_step.clear()
         self.buttons.clear_widgets()
         if shown.kind:
-            self.buttons.add_widget(Text("Also, if you like (optional):", size=13, color=MUTED))
-            for want, label in WANTS:
-                before = self.want_boxes.get(want)
-                row, self.want_boxes[want] = tick_row(label, bool(before and before.active), height=40)
-                self.buttons.add_widget(row)
-            row = Row(height=64)
-            for kind, label in KINDS:
-                row.add_widget(AppButton(label, lambda k=kind, t=label: self.choose_kind(k, t), kind="choice",
-                                         height=64))
-            self.buttons.add_widget(row)
+            self.show_kinds()
         else:
             self.want_boxes = {}
-        if shown.method:
-            row = Row(height=64)
-            if self.photos_available:
-                row.add_widget(AppButton("By photo\n[size=12sp]One or two photos[/size]", lambda: self.post(
-                    lambda chat_id: _api().choose_method(chat_id, "photo"), "By photo"), kind="choice", height=64,
-                    markup=True))
-            row.add_widget(AppButton("By description\n[size=12sp]Type it below[/size]", self.by_description,
-                                     kind="choice", height=64, markup=True))
-            self.buttons.add_widget(row)
         if shown.period:
             row = Row(height=52)
             for period, label in PERIODS:
                 row.add_widget(AppButton(label, lambda p=period, t=label: self.post(
                     lambda chat_id: _api().choose_period(chat_id, p), t), kind="choice", height=52))
             self.buttons.add_widget(row)
-        if shown.photo_panel:
-            self.buttons.add_widget(self.photo_step.panel())
+        if shown.photos:
+            self.buttons.add_widget(self.photo_step.panel(shown.compact))
         self.composer.show(shown.composer)
-        self.input.disabled = not shown.composer_enabled
-        self.input.hint_text = ("Take or choose a photo above, then send it" if shown.photo_panel
-                                else "Describe the banknote or coin…")
+        self.input.hint_text = text_hint(shown)
         self.update_send()
 
-    def update_send(self) -> None:
-        """Send sends the text; in the upload step it is the one button that sends the photos: "Send photo" or
-        "Send 2 photos" in green, off until a photo is chosen, "Sending…" (off) until the answer comes."""
-        if self.phase == "await_photos":
-            self.send_button.text = "Sending…" if self.waiting else send_label(len(self.photo_step.photos))
-            self.send_button.paint("confirm")
-            self.send_button.width = dp(132)
-            self.send_button.disabled = self.waiting or not self.photo_step.photos
-        else:
-            self.send_button.text = "Send"
-            self.send_button.paint("primary")
-            self.send_button.width = dp(80)
-            self.send_button.disabled = self.waiting or not self.loaded
+    def show_kinds(self) -> None:
+        self.buttons.add_widget(Text("Also, if you like (optional):", size=13, color=MUTED))
+        for want, label in WANTS:
+            before = self.want_boxes.get(want)
+            row, self.want_boxes[want] = tick_row(label, bool(before and before.active), height=40)
+            self.buttons.add_widget(row)
+        row = Row(height=64)
+        for kind, label in KINDS:
+            row.add_widget(AppButton(label, lambda k=kind, t=label: self.choose_kind(k, t), kind="choice", height=64))
+        self.buttons.add_widget(row)
 
-    def submit(self) -> None:
-        """The Send button: the chosen photos in the upload step, otherwise the typed text."""
-        if self.phase == "await_photos":
-            self.photo_step.send()
-        else:
-            self.send()
+    def update_send(self) -> None:
+        """Send sends the text, the chosen photos or both: green once a photo is chosen, "Send photo" or "Send 2
+        photos" without words, "Sending…" (off) while photos are on their way."""
+        photos = len(self.photo_step.photos)
+        sending = self.waiting and self.sending_photos
+        label = "Sending…" if sending else send_label(photos, self.input.text)
+        self.send_button.text = label
+        self.send_button.paint("confirm" if photos or sending else "primary")
+        self.send_button.width = dp(80 if label == "Send" else 132)
+        self.send_button.disabled = self.waiting or not self.loaded
 
     def chosen_wants(self) -> dict:
         return {want: bool(box.active) for want, box in self.want_boxes.items()}
@@ -302,6 +289,13 @@ class ChatScreen(Screen):
     def choose_kind(self, kind: str, label: str) -> None:
         wants = self.chosen_wants()  # as ticked now (the boxes go when the step's buttons are cleared)
         self.post(lambda chat_id: _api().choose_kind(chat_id, kind, wants), label)
+
+    def show_question_buttons(self, after, data: dict) -> None:
+        """The buttons of the assistant's open question, in its message."""
+        if data.get("held"):
+            self.show_held_button(after, data.get("held_label"))
+        if data.get("photo_question"):
+            self.show_photo_question(after)
 
     def show_held_button(self, after, label: str | None = None) -> None:
         """The assistant asked before showing unclear results: they can be shown at once (no new catalog request).
@@ -320,40 +314,57 @@ class ChatScreen(Screen):
             card.apply_goals((goals.get("history") or {}).get(str(card.number)) or {},
                              (goals.get("offers") or {}).get(str(card.number)))
 
-    def by_description(self):
-        if self.phase == "describe":  # before the first description: just the text box
-            self.photo_offered = False
-            self.show_phase(self.phase)
-            self.input.focus = True
-            return
-        self.post(lambda chat_id: _api().choose_method(chat_id, "description"), "By description")
+    def show_photo_question(self, after) -> None:
+        """The photo and the customer's description contradict each other: which is right? A button sends its own words
+        as a message; the correct details can be typed instead. The buttons go with the answer."""
+        self.drop_photo_question()
+        self.photo_question = Row(height=44)
+        for answer in PHOTO_ANSWERS:
+            self.photo_question.add_widget(AppButton(answer, lambda a=answer: self.post(
+                lambda chat_id: _api().send(chat_id, a), a), kind="secondary", height=44))
+        after.add_widget(self.photo_question)
+
+    def drop_photo_question(self) -> None:
+        if self.photo_question is not None and self.photo_question.parent is not None:
+            self.photo_question.parent.remove_widget(self.photo_question)
+        self.photo_question = None
 
     # --- Sending ----------------------------------------------------------------------------------------------------
-    def send(self):
-        text = self.input.text.strip()[:MAX_MESSAGE]
-        if not text or self.waiting or not self.loaded:
+    def send(self) -> None:
+        """The Send button: the typed text, the chosen photos, or both in one request."""
+        text, photos = self.input.text.strip()[:MAX_MESSAGE], list(self.photo_step.photos)
+        if not (text or photos) or self.waiting or not self.loaded:
             return
         self.input.text = ""
-        self.post(lambda chat_id: _api().send(chat_id, text), text, draft=text)
+        if photos:
+            self.post(lambda chat_id: _api().submit_photos(chat_id, photos, text),
+                      "1 photo" if len(photos) == 1 else f"{len(photos)} photos",
+                      done=lambda: self.photo_step.sent(photos), draft=text, photos=photos)
+        else:
+            self.post(lambda chat_id: _api().send(chat_id, text), text, draft=text)
 
-    def post(self, action: Callable[[str], dict], user_text: str, done: Callable[[], None] | None = None, extra=None,
-             draft: str = "", photos=(), origin: AppButton | None = None) -> bool:
+    def post(self, action: Callable[[str], dict], user_text: str, done: Callable[[], None] | None = None,
+             draft: str = "", photos: Sequence[bytes] = (), origin: AppButton | None = None) -> bool:
         """action(chat_id): the call, for the chat on the screen now (its id is taken here, not when the call runs).
         The question's buttons go away at once; the reply decides what comes next. One request at a time: False if
         one is still running (or the chat is not loaded), and then nothing changes. draft, photos: what was typed or
-        chosen, given back if the server did not take it. origin: a button in a message that goes with the action."""
+        chosen, given back if the server did not take it (words sent with photos are a message of their own, as the
+        server keeps them). origin: a button in a message that goes with the action."""
         if self.waiting or not self.loaded:
             return False
-        sent = self.bubble("user", user_text)
-        if extra is not None:
-            sent.add_widget(extra)
+        sent = [self.bubble("user", user_text)]
+        if photos:
+            sent[0].add_widget(thumbnails(photos))
+            if draft:
+                sent.append(self.bubble("user", draft))
         turn = Turn(self.chat_id, self.generation, self.phase, list(self.asked), sent, user_text, done, draft,
                     list(photos))
         if origin is not None and origin.parent is not None:
             turn.origin = (origin, origin.parent, origin.parent.children.index(origin))
             origin.parent.remove_widget(origin)
-        self.hold()
-        self.messages.add_widget(sent)
+        self.hold(sending_photos=bool(photos))
+        for bubble in sent:
+            self.messages.add_widget(bubble)
         self.show_working(Working(turn.chat_id))
         self.pending.add(turn.chat_id)
         self.to_bottom()
@@ -361,12 +372,14 @@ class ChatScreen(Screen):
             lambda error: self.not_answered(turn, error))
         return True
 
-    def hold(self) -> None:
+    def hold(self, sending_photos: bool = False) -> None:
         """One request at a time: no buttons and no text box until its outcome is known."""
-        self.waiting = True
+        self.waiting, self.sending_photos = True, sending_photos
+        if self.photo_question is not None:
+            self.photo_question.disabled = True
         self.buttons.clear_widgets()
         self.composer.disabled = True
-        self.update_send()  # "Sending…" in the upload step
+        self.update_send()
 
     def show_working(self, working: Working) -> None:
         self.stop_working()
@@ -392,8 +405,11 @@ class ChatScreen(Screen):
             return
         self.waiting = False
         if data.get("user_text"):  # what the photos were read as, above their thumbnails
-            turn.sent.text.text, turn.sent.text.links = to_markup(data["user_text"])
+            turn.sent[0].text.text, turn.sent[0].text.links = to_markup(data["user_text"])
         self.asked.append(plain(data.get("user_text") or turn.user_text))
+        if turn.photos and turn.draft:
+            self.asked.append(plain(turn.draft))
+        self.drop_photo_question()  # answered, or asked again below
         self.photo_offered = bool(data.get("photo_offered"))
         added = self.show_reply(data)
         if turn.done is not None:
@@ -419,8 +435,7 @@ class ChatScreen(Screen):
         if not added:
             return added
         last = added[-1][0]
-        if data.get("held"):
-            self.show_held_button(last, data.get("held_label"))
+        self.show_question_buttons(last, data)
         if data.get("more_search") and not any(m.get("picker") for m in messages):
             self.show_more_search(last)
         if line := usage_line((data.get("usage") or {}).get("message")):
@@ -455,8 +470,11 @@ class ChatScreen(Screen):
         if turn.origin is not None:
             button, message_, index = turn.origin
             message_.add_widget(button, index=index)
-        if turn.photos:
-            self.messages.remove_widget(turn.sent)  # the photos stay chosen for another try
+        if self.photo_question is not None:
+            self.photo_question.disabled = False
+        if turn.photos:  # they stay chosen for another try
+            for bubble in turn.sent:
+                self.messages.remove_widget(bubble)
         self.show_phase(self.phase)
         self.messages.add_widget(self.bubble("assistant", problem_text(error), error=True))
         self.to_bottom()

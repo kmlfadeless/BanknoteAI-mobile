@@ -37,7 +37,7 @@ class Turn:
     generation: int  # the opening of the chat it was sent from
     phase: str | None  # the step then
     asked: list[str]  # the customer's messages before it, as the server has them
-    sent: Card  # the customer's message on the screen
+    sent: list[Card]  # the customer's message on the screen; photos and the words with them are two
     user_text: str
     done: Callable | None = None
     draft: str = ""
@@ -75,7 +75,7 @@ class Recovery:
     def start(self, turn: Turn) -> None:
         turn.generation, turn.looked_since = self.screen.generation, time.monotonic()
         turn.failures, turn.quiet = 0, False
-        self.screen.hold()
+        self.screen.hold(sending_photos=bool(turn.photos))
         self.screen.show_working(Working(turn.chat_id, CHECKING if turn.unsure else "Updating the chat…", ask=False))
         self.screen.to_bottom()
         if turn.unsure:
@@ -148,8 +148,8 @@ class Recovery:
         return turn_outcome(view, turn.asked, turn.phase, turn.draft) if turn.unsure else "missing"
 
     def settle(self, turn: Turn, view: dict) -> None:
-        """The chat as the server has it. What it did not take comes back: the text if it never arrived, the photos
-        while the server still waits for them."""
+        """The chat as the server has it. What it did not take comes back: the text and the photos if they never
+        arrived; the photos also while the server still waits for them. (A step that takes no photos drops them.)"""
         outcome = self.outcome(turn, view)
         self.unresolved.pop(turn.chat_id, None)
         screen = self.screen
@@ -157,7 +157,7 @@ class Recovery:
         screen.waiting = False
         screen.stop_working()
         screen.photo_step.clear()
-        if outcome != "answered" and view.get("phase") == "await_photos":
+        if outcome == "missing" or (outcome == "taken" and view.get("phase") == "await_photos"):
             screen.photo_step.photos = list(turn.photos)
         notice = {"missing": problem_text(turn.error) if turn.error is not None else "",
                   "taken": "The assistant did not answer your last message. Please try again."}.get(outcome, "")

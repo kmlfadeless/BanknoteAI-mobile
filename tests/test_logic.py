@@ -44,15 +44,20 @@ def test_markup_shows_bold_and_https_links_and_nothing_else_as_markup():
 
 
 def test_what_each_phase_shows():
-    kind = chatlogic.controls("choose_kind", False)
-    assert kind.kind and not kind.composer
-    method = chatlogic.controls("choose_method", False)
-    assert method.method and not method.composer
-    assert chatlogic.controls("describe", True).method and not chatlogic.controls("describe", False).method
-    period = chatlogic.controls("choose_era", False)
-    assert period.period and period.composer and period.composer_enabled
-    photo = chatlogic.controls("await_photos", False)
-    assert photo.photo_panel and photo.composer and not photo.composer_enabled
+    kind = chatlogic.controls("choose_kind", False, True)
+    assert kind.kind and not kind.composer and not kind.photos
+    period = chatlogic.controls("choose_era", False, True)
+    assert period.period and period.composer and not period.photos
+    for phase, offered, compact in (("describe", True, False), ("describe", False, True),
+                                    ("await_photos", False, False), ("choose_method", False, False)):
+        item = chatlogic.controls(phase, offered, True)
+        assert item.photos and item.composer and item.compact is compact and not item.kind
+        assert not chatlogic.controls(phase, offered, False).photos  # no photos on this server: words only
+    assert not chatlogic.controls("results", False, True).photos and chatlogic.controls("results", False, True).composer
+    hints = [chatlogic.text_hint(chatlogic.controls("describe", *switches))
+             for switches in ((True, True), (False, True), (True, False))]
+    assert hints == ["Add photos above, describe it here, or both…", "Answer here, or add photos above…",
+                     "Describe the banknote or coin…"]
     listed = {"picker": {"items": []}}
     assert chatlogic.active_picker(listed, "results") and not chatlogic.active_picker(listed, "describe")
     assert chatlogic.last_list_index([{"picker": 1}, {"text": "x"}, {"card": 1}, {"text": "y"}]) == 2
@@ -76,7 +81,9 @@ def test_usage_and_labels_as_on_the_website():
 
 
 def test_send_says_how_many_photos_it_sends():
-    assert [chatlogic.send_label(n) for n in (0, 1, 2)] == ["Send photo", "Send photo", "Send 2 photos"]
+    assert [chatlogic.send_label(n, "") for n in (0, 1, 2)] == ["Send", "Send photo", "Send 2 photos"]
+    assert [chatlogic.send_label(n, "a red note") for n in (0, 1, 2)] == ["Send"] * 3
+    assert chatlogic.send_label(1, "  \n") == "Send photo"
 
 
 def test_the_next_chats_are_asked_for_near_the_end_of_the_list():
@@ -280,6 +287,10 @@ def test_what_became_of_an_action_whose_answer_was_lost():
     assert outcome(view(hello, note, hello), ["a red note"], "describe", "a red note") == "missing"
     assert outcome(view(hello, ("user", "Coin"), hello, phase="choose_era"), [], "choose_kind") == "answered"
     assert outcome(view(hello, phase="choose_kind"), [], "choose_kind") == "missing"
+    photo = ("user", "Photo: a red note")  # photos with words: two messages; photos alone: one, in the same step
+    assert outcome(view(hello, photo, note, hello), [], "describe", "a red note") == "answered"
+    assert outcome(view(hello, photo, note), [], "describe", "a red note") == "taken"
+    assert outcome(view(hello, photo, hello), [], "describe") == "answered"
 
 
 def test_the_token_and_verifier_are_kept_in_one_private_file(tmp_path):

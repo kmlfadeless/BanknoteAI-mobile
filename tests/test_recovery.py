@@ -25,7 +25,7 @@ class Server:
             "chat": self.view, "progress": self.progress,
             "send": lambda _c, text: self.turn(text, "describe"),
             "choose_kind": lambda _c, kind, _w: self.turn(kind.capitalize(), "choose_era"),
-            "submit_photos": lambda _c, photos: self.turn("Photo: a red note", "describe")}
+            "submit_photos": lambda _c, photos, text: self.turn("Photo: a red note", "describe", text)}
 
     def view(self, chat_id):
         if self.offline:
@@ -38,10 +38,12 @@ class Server:
         self.running = max(self.running - 1, 0)
         return {"running": self.running > 0, "steps": ["Searching the Numista catalog"]}
 
-    def turn(self, text, phase):
+    def turn(self, text, phase, words=""):
+        """words: written with photos, a message of their own."""
         self.sent.append(text)
         if self.arrives:
-            self.messages += [{"role": "user", "text": text}, {"role": "assistant", "text": f"Answer to {text}"}]
+            self.messages += [{"role": "user", "text": said} for said in (text, words) if said]
+            self.messages.append({"role": "assistant", "text": f"Answer to {text}"})
             self.phase = phase
         if self.lose:
             self.lose = False
@@ -150,6 +152,52 @@ def test_photos_stay_chosen_only_while_the_server_waits_for_them(chat, arrives, 
     ticks(4)
     assert len(screen.photo_step.photos) == kept and len(server.sent) == 1 and not screen.waiting
     assert bool(buttons(screen, "Send photo")) is not arrives
+
+
+@pytest.mark.parametrize("phase", ["describe", "await_photos"])
+@pytest.mark.parametrize("arrives", [True, False])
+def test_photos_with_words_come_back_together_or_not_at_all(chat, phase, arrives):
+    screen, server = chat(phase)
+    for _ in range(2):  # the same words once more: the second time they count as received only if they were
+        screen.photo_step.received([a_photo()], None)
+        ticks()
+        screen.input.text = "with a red seal"
+        server.lose, server.arrives = True, arrives
+        screen.send_button.dispatch("on_release")
+        assert screen.waiting and screen.send_button.text == "Sending…"
+        ticks(4)
+        assert not screen.waiting and len(screen.photo_step.photos) == (0 if arrives else 1)
+        assert screen.input.text == ("" if arrives else "with a red seal")
+        screen.photo_step.clear()
+    assert len(server.sent) == 2 and server.asked("submit_photos") == 2
+    assert texts(screen).count("with a red seal") == (2 if arrives else 0)
+
+
+def test_photos_are_kept_through_leaving_the_chat_with_a_lost_answer(chat):
+    screen, server = chat("describe")
+    screen.photo_step.received([a_photo()], None)
+    ticks()
+    screen.input.text = "with a red seal"
+    server.lose, server.arrives = True, False
+    screen.send_button.dispatch("on_release")
+    server.app.go("chats")
+    server.app.go("chat", chat_id="c1")
+    ticks(4)
+    assert len(screen.photo_step.photos) == 1 and screen.input.text == "with a red seal" and len(server.sent) == 1
+
+
+def test_a_lost_answer_about_photo_and_words_brings_the_question_back(chat):
+    screen, server = chat("describe")
+    view = server.view
+    server.app.api.replies["chat"] = lambda chat_id: dict(view(chat_id), photo_question=len(server.sent) == 1)
+    server.lose = True
+    write(screen, "20 dollars")
+    ticks(4)
+    server.lose = True
+    press(screen, "My description is right")
+    ticks(4)
+    assert server.sent == ["20 dollars", "My description is right"] and not screen.waiting
+    assert not buttons(screen, "My description is right") and screen.input.text == ""
 
 
 def test_without_a_connection_the_customer_can_check_again_and_loses_nothing(chat):
@@ -267,8 +315,10 @@ def test_a_refused_step_keeps_the_photos_and_the_text(chat):
     screen.photo_step.received([a_photo()], None)
     ticks()
     server.app.api.replies |= {"submit_photos": busy, "send": busy}
-    press(screen, "Send photo")
+    screen.input.text = "with a red seal"
+    screen.send_button.dispatch("on_release")
     assert len(screen.photo_step.photos) == 1 and not screen.send_button.disabled
+    assert screen.input.text == "with a red seal" and texts(screen).count("with a red seal") == 0
     assert "still being prepared" in texts(screen)
     server.phase = "describe"
     server.app.go("chat", chat_id="c1")

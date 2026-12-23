@@ -1,11 +1,11 @@
-"""The photos for a chat: the panel with the camera and the gallery, the photos chosen so far, and sending them."""
+"""The photos for a chat's next message: the panel with the camera and the gallery, and the photos chosen so far. They
+are sent with the text box's Send (ChatScreen.send), alone or with words."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-from kivy.app import App
 from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -33,15 +33,19 @@ class PhotoStep:
         self.photos, self.problem = [], ""
 
     # --- The panel -------------------------------------------------------------------------------------------------
-    def panel(self) -> Card:
-        panel = Card(background=GOLD_PALE)
-        row = Row(height=48)
+    def panel(self, compact: bool) -> Card:
+        """compact: beside a question that needs no photo, without the invitation."""
+        panel = Card(background=GOLD_PALE, padding=8 if compact else 12)
+        if not compact:
+            panel.add_widget(Text("Add one or two photos, describe it below, or both", bold=True))
+            panel.add_widget(Text("The front and the back of one item work best.", size=13, color=MUTED))
+        height = 40 if compact else 48
+        row = Row(height=height)
         if android_bridge.camera_available():
-            row.add_widget(AppButton("Take a photo", lambda: android_bridge.take_photo(self.receiver())))
-        row.add_widget(AppButton("Choose photos", self.choose, kind="secondary"))
+            row.add_widget(AppButton("Take a photo", lambda: android_bridge.take_photo(self.receiver()),
+                                     kind="secondary" if compact else "primary", height=height))
+        row.add_widget(AppButton("Choose photos", self.choose, kind="secondary", height=height))
         panel.add_widget(row)
-        panel.add_widget(Text("The front and the back of one item work best. One or two photos.", size=13,
-                              color=MUTED))
         if self.photos:
             panel.add_widget(self.previews())
         if self.problem:
@@ -50,10 +54,6 @@ class PhotoStep:
                   "Settings)." if self.screen.store_photos else
                   "Your photos are analyzed by our AI provider and are not stored.")
         panel.add_widget(Text(notice, size=13, color=MUTED))
-        # The photos go with Send below (ChatScreen.update_send); describing it in words is the other way on.
-        panel.add_widget(AppButton("Describe instead", lambda: self.screen.post(
-            lambda chat_id: App.get_running_app().api.choose_method(chat_id, "description"), "By description"),
-            kind="secondary", height=40))
         return panel
 
     def previews(self) -> Row:
@@ -103,10 +103,12 @@ class PhotoStep:
         Clock.schedule_once(begin, 0)
 
     def add(self, prepared: list[bytes], problem: str | None) -> None:
+        if not self.screen.shown.photos:
+            return  # the chat has moved on to a step that takes no photos
         room = MAX_PHOTOS - len(self.photos)
         self.photos += prepared[:room]
         self.problem = "At most two photos: remove one first." if len(prepared) > room else problem or ""
-        if self.screen.phase == "await_photos":
+        if not self.screen.waiting:  # else shown with the answer
             self.screen.show_phase(self.screen.phase)
 
     def remove(self, index: int) -> None:
@@ -114,17 +116,18 @@ class PhotoStep:
         self.problem = ""
         self.screen.show_phase(self.screen.phase)
 
-    # --- Sending ---------------------------------------------------------------------------------------------------
-    def send(self) -> None:
-        if not self.photos or self.screen.waiting:
-            return
-        photos = list(self.photos)
-        thumbs = Row(height=90)
-        for data in photos:
-            thumbs.add_widget(picture_from_bytes(data, 84))
-        self.screen.post(lambda chat_id: App.get_running_app().api.submit_photos(chat_id, photos),
-                         "1 photo" if len(photos) == 1 else f"{len(photos)} photos", done=self.clear, extra=thumbs,
-                         photos=photos)
+    def sent(self, photos: list[bytes]) -> None:
+        """The server has them: only one that was added meanwhile stays chosen."""
+        self.photos = [photo for photo in self.photos if photo not in photos]
+        self.problem = ""
+
+
+def thumbnails(photos: Sequence[bytes]) -> Row:
+    """In the customer's message."""
+    row = Row(height=90)
+    for data in photos:
+        row.add_widget(picture_from_bytes(data, 84))
+    return row
 
 
 def choose_files(received: Callable[[list[bytes], str | None], None]) -> None:

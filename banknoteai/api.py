@@ -156,6 +156,8 @@ class Api:
         return self._turn(chat_id, "kind", {"kind": kind} | ({"wants": wants} if wants is not None else {}))
 
     def choose_method(self, chat_id: str, method: str) -> dict:
+        """The step older versions of the app ask for. No screen needs it any more (submit_photos, send); the website
+        keeps it, and its tests expect the call to be there."""
         return self._turn(chat_id, "method", {"method": method})
 
     def choose_period(self, chat_id: str, period: str) -> dict:
@@ -178,9 +180,12 @@ class Api:
     def more_search(self, chat_id: str, revision=None) -> dict:
         return self._turn(chat_id, "more", {} if revision is None else {"revision": revision})
 
-    def submit_photos(self, chat_id: str, photos: list[bytes]) -> dict:
+    def submit_photos(self, chat_id: str, photos: list[bytes], text: str = "") -> dict:
+        """One or two photos, and what the customer wrote with them. The server keeps two messages then: what it read
+        from the photos ("user_text"), and the text."""
         files = [("photos", (f"photo{i + 1}.jpg", data, "image/jpeg")) for i, data in enumerate(photos)]
-        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, timeout=UPLOAD)
+        return self._send("POST", f"/api/chat/{chat_id}/photo", files=files, data={"text": text} if text else None,
+                          timeout=UPLOAD)
 
     def details(self, chat_id: str, number: int, revision) -> dict:
         return self._send("POST", f"/api/chat/{chat_id}/details", json={"number": number, "revision": revision},
@@ -248,13 +253,13 @@ class Api:
         if token and self.tokens.get() == token:
             self.tokens.set(None)
 
-    def _send(self, method: str, path: str, *, json=None, files=None, params=None, auth: bool = True,
-              timeout: tuple[int, int] = QUICK, token: str | None = None):
+    def _send(self, method: str, path: str, *, json=None, files=None, data=None, params=None,
+              auth: bool = True, timeout: tuple[int, int] = QUICK, token: str | None = None):
         headers = self._auth(token) if auth else {}
         sent_token = headers.get("Authorization", "")[len("Bearer "):] or None
         try:
             response = self.http.request(method, self.site + path, params=params, json=json, files=files,
-                                         headers=headers, timeout=timeout, allow_redirects=False)
+                                         data=data, headers=headers, timeout=timeout, allow_redirects=False)
         except requests.RequestException as error:
             if _never_sent(error):
                 raise ApiError(NO_CONNECTION) from error
