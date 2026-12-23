@@ -83,7 +83,8 @@ Some updates are held back in the configuration (`allowedVersions`); raise the l
 - Python stays at 3.14 at most, the newest that Kivy 2.3.2 has packages for.
 
 A library can add permissions to the app. `ci/build-apk.sh` lists the allowed ones, and the build stops at any other
-difference. None of them makes Android ask the customer:
+difference. An update that adds one is neither left out nor held back in Renovate for that: the owner decides, knowing
+its purpose, its risks and what the customer notices, and only then is the list extended. None of them makes Android ask the customer:
 
 | Permission | From | Why |
 |---|---|---|
