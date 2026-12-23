@@ -43,6 +43,7 @@ if ANDROID:  # pragma: no cover - runs on the phone only
 
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
     Intent = autoclass("android.content.Intent")
+    Bundle = autoclass("android.os.Bundle")
     Uri = autoclass("android.net.Uri")
     Build = autoclass("android.os.Build$VERSION")
     ContentValues = autoclass("android.content.ContentValues")
@@ -246,11 +247,15 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], reading: Call
     if not ANDROID:
         done([], "Choosing photos is done in the app on a computer.")
         return
-    try:  # pragma: no cover - phone only
+    try:
         if Build.SDK_INT >= 33:
             intent = Intent(MediaStore.ACTION_PICK_IMAGES)
             if limit > 1:
-                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                # Not putExtra(name, limit): of its versions for numbers pyjnius takes the one for a short, and the
+                # picker, which reads an int, then closes at once.
+                extras = Bundle()
+                extras.putInt(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                intent.putExtras(extras)
         else:
             intent = Intent(Intent.ACTION_GET_CONTENT)
             intent.setType("image/*")
@@ -258,7 +263,7 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], reading: Call
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
         _pending[GALLERY_REQUEST] = (done, reading, None)
         PythonActivity.mActivity.startActivityForResult(intent, GALLERY_REQUEST)
-    except Exception as error:  # pragma: no cover
+    except Exception as error:
         log.warning("photo picker failed: %s", type(error).__name__)
         done([], "The photos could not be opened.")
 

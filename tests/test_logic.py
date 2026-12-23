@@ -299,6 +299,31 @@ def test_photos_are_read_on_a_thread_of_their_own():
     assert results.get(timeout=5)[:2] == ([], "The photo could not be read.")
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_the_photo_picker_gets_its_limit_as_an_int(monkeypatch, limit):
+    """putExtra(name, 2) passed a Java short: Android's picker found no valid limit and closed at once."""
+    from unittest.mock import MagicMock
+
+    from banknoteai import android_bridge as bridge
+
+    android = {name: MagicMock() for name in ("Intent", "Bundle", "MediaStore", "PythonActivity", "Build")}
+    android["Build"].SDK_INT = 35
+    for name, java_class in android.items():
+        monkeypatch.setattr(bridge, name, java_class, raising=False)
+    monkeypatch.setattr(bridge, "ANDROID", True)
+    monkeypatch.setattr(bridge, "_pending", {})
+    failed = []
+    bridge.choose_photos(lambda *result: failed.append(result), lambda: None, limit=limit)
+    intent, extras = android["Intent"].return_value, android["Bundle"].return_value
+    android["PythonActivity"].mActivity.startActivityForResult.assert_called_once_with(intent, bridge.GALLERY_REQUEST)
+    assert not failed and not intent.putExtra.called
+    if limit > 1:
+        extras.putInt.assert_called_once_with(android["MediaStore"].EXTRA_PICK_IMAGES_MAX, limit)
+        intent.putExtras.assert_called_once_with(extras)
+    else:
+        assert not intent.putExtras.called  # the picker's own default is one photo; it refuses a limit of 1
+
+
 def test_the_verifier_of_an_unfinished_sign_in_runs_out(tmp_path, monkeypatch):
     from banknoteai import storage as module
 

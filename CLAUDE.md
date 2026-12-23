@@ -33,6 +33,8 @@ Windows and from a Linux shell.
 - Everything with a `.py` file in it that is not part of the app must be in `source.exclude_dirs` of `buildozer.spec`.
 - No network call, no decoding and no file reading on Kivy's or Android's main thread. A late answer must reach only
   the chat, the page and the sign-in it was asked for.
+- pyjnius picks among Java methods of one name by itself: for a number it may take `short` or `long` instead of `int`.
+  Call a method that has only one version, such as `Bundle.putInt`.
 - After a lost answer the app asks the server what happened. It never sends anything again by itself.
 - Fonts have few symbols: use an icon of the Material Icons font instead of a character such as a check mark.
 - Check layouts at 360 dp width, also with a system font of 130 %.
