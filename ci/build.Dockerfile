@@ -1,6 +1,6 @@
 # The Android build: Buildozer and python-for-android on Ubuntu. Used by `make apk` and by GitHub Actions, so a
 # local build is the same as the release build.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends \
         autoconf automake build-essential ccache cmake gettext git libffi-dev libltdl-dev libssl-dev libtool \
