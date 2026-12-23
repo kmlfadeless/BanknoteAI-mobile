@@ -9,7 +9,7 @@ from kivy.clock import Clock
 
 from banknoteai.markup import escape
 from banknoteai.ui.background import run
-from banknoteai.ui.widgets import GOLD_PALE, MUTED, Card, Text
+from banknoteai.ui.widgets import GOLD_PALE, MUTED, Card, Text, icon
 
 
 class Working(Card):
@@ -20,31 +20,38 @@ class Working(Card):
         super().__init__(background=GOLD_PALE)
         self.chat_id, self.started, self.ask = chat_id, time.monotonic(), ask
         self.asking = self.stopped = False
+        self.step = text
         self.now = Text(text, bold=True)
         self.done = Text("", color=MUTED, size=13)
         self.add_widget(self.now)
         self.add_widget(self.done)
         self.tick = Clock.schedule_interval(self.update, 1)
 
-    def update(self, _dt):
+    def update(self, _dt) -> None:
         if self.stopped:
             return
-        seconds = int(time.monotonic() - self.started)
+        self.write()
         if self.ask and not self.asking:
             self.asking = True
             api = App.get_running_app().api
             run(lambda: api.progress(self.chat_id), self.show, lambda _e: setattr(self, "asking", False))
-        self.now.text = self.now.text.split("  ·  ")[0] + (f"  ·  {seconds} s" if seconds >= 2 else "")
 
-    def show(self, progress: dict):
+    def show(self, progress: dict) -> None:
         self.asking = False
         steps = progress.get("steps") or []
         if self.stopped or not progress.get("running") or not steps:
             return
-        self.now.text = escape(steps[-1])
-        self.done.text = "\n".join(f"✓ {escape(step)}" for step in steps[:-1])
+        self.step = steps[-1]
+        self.done.text = "\n".join(f"{icon('check', 14)} {escape(step)}" for step in steps[:-1])
+        self.write()
 
-    def stop(self):
+    def write(self) -> None:
+        """The only place that writes the line with the step and the seconds: a new step never takes the seconds away
+        until the next second."""
+        seconds = int(time.monotonic() - self.started)
+        self.now.text = escape(self.step) + (f"  ·  {seconds} s" if seconds >= 2 else "")
+
+    def stop(self) -> None:
         self.stopped = True
         self.tick.cancel()
         if self.parent is not None:
