@@ -25,7 +25,7 @@ def pinned(packages) -> dict[str, str]:
 
 def test_the_tests_use_the_package_versions_of_the_apk():
     listed = setting("requirements").split(",")
-    assert {p for p in listed if "==" not in p} == {"python3", "pillow", "pyjnius", "android"}  # recipes
+    assert {p for p in listed if "==" not in p} == {"python3", "pillow", "android"}  # recipes
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     apk, computer = pinned(listed), pinned(project["dependencies"])
     assert set(computer) - set(apk) == {"pillow"}
@@ -42,6 +42,18 @@ def test_the_apk_has_the_safe_pillow_of_the_recipes_here():
     assert "In the APK: $library" in build  # what was really packaged is compared with the recipes
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "'recipes/**/*.py'" in workflow  # no build cache of other recipes
+
+
+def test_the_build_stops_at_a_permission_that_is_not_allowed():
+    """Libraries add permissions: androidx.credentials the two for fingerprints, androidx.core the app's own."""
+    assert setting("android.permissions") == "INTERNET"
+    build = (ROOT / "ci/build-apk.sh").read_text(encoding="utf-8")
+    [allowed] = re.findall(r"<<PERMISSIONS\n(.*?)\nPERMISSIONS", build, re.S)
+    app = f"{setting('package.domain')}.{setting('package.name')}"
+    assert allowed.split("\n") == ["android.permission.INTERNET", "android.permission.USE_BIOMETRIC",
+                                   "android.permission.USE_FINGERPRINT",
+                                   f"{app}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"]
+    assert '[ "$found" = "$wanted" ]' in build
 
 
 def test_only_the_app_is_in_the_apk():

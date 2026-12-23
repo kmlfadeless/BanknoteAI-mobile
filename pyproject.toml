@@ -4,9 +4,9 @@
 name = "banknoteai-mobile"
 version = "0"  # the app's version is __version__ in banknoteai/__init__.py
 description = "The Android app of BanknoteAI, written in Python with Kivy"
-requires-python = "==3.13.*"  # the newest Python that Kivy 2.3.1 has ready-made packages for; the APK has 3.14
+requires-python = "==3.13.*"  # Kivy 2.3.2 has ready-made packages up to 3.14, which the APK has
 dependencies = [
-    "kivy==2.3.1",
+    "kivy==2.3.2",
     "pillow==13.0.0",  # as in recipes/Pillow, which compiles it for the APK
     "requests==2.34.2",
     "urllib3==2.8.1",

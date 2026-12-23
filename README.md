@@ -145,13 +145,18 @@ passwords somewhere safe: Android installs an update only when it is signed with
 The first build downloads the Android SDK and NDK and compiles Python, Kivy and Pillow (about half an hour); they are
 kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
 
-**Package versions.** `buildozer.spec` names the version of every Python package pip installs into the APK; Python and
-pyjnius have those of the python-for-android release (`p4a.branch`). Pillow and the libjpeg-turbo inside it come from
-the recipes in `recipes/`, as python-for-android's own are old versions with known security holes. `pyproject.toml` has
-the same versions for the tests, and a test compares them. python-for-android keeps what it finds installed or compiled
+**Package versions.** `buildozer.spec` names the version of every Python package in the APK; Python itself has that of
+the python-for-android release (`p4a.branch`). Pillow and the libjpeg-turbo inside it come from the recipes in
+`recipes/`, as python-for-android's own are old versions with known security holes. `recipes/kivy` only leaves out a
+patch that Kivy 2.3.2 no longer needs. pyjnius comes ready-made for Android from PyPI. `pyproject.toml` has the same
+versions for the tests, and a test compares them. python-for-android keeps what it finds installed or compiled
 whatever its version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in
-that cache, and compiles everything anew when a recipe has. It then looks into the APK and stops if Pillow or
-libjpeg-turbo there is not the version of `recipes/`.
+that cache, and compiles everything anew when a recipe or the version of Kivy or pyjnius has. It then looks into the APK
+and stops if a package there does not have the version of `buildozer.spec` or `recipes/`, or if the
+permissions are not exactly the allowed ones.
+
+The build log has a red `ERROR: No matching distribution found` for Pillow, Kivy and `android`: python-for-android asks
+PyPI for a ready-made Android package first and compiles the source when there is none. It is not a failure.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py` and describe the version in `CHANGELOG.md`, then push the tag `v<version>`. The workflow
 `Release APK` checks that the tag is the version, builds and signs the APK, runs the tests, the code checks and the secret
