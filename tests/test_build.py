@@ -44,6 +44,13 @@ def test_the_apk_has_the_safe_pillow_of_the_recipes_here():
     assert "'recipes/**/*.py'" in workflow  # no build cache of other recipes
 
 
+def test_the_build_allows_no_permission_that_a_library_adds():
+    """androidx.credentials 1.5 and newer add two for fingerprints."""
+    assert setting("android.permissions") == "INTERNET"
+    build = (ROOT / "ci/build-apk.sh").read_text(encoding="utf-8")
+    assert "dump permissions" in build and "In the APK: only the permissions of buildozer.spec" in build
+
+
 def test_only_the_app_is_in_the_apk():
     left_out = set(setting("source.exclude_dirs").split(","))
     assert {"tests", "scripts", "ci", "recipes", ".github", "keys", "dist", ".venv", ".venv-hooks"} <= left_out
