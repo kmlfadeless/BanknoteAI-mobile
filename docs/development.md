@@ -34,7 +34,11 @@ which the app does not use.
 
 To change either version, set `version` and `sha256sum` in its recipe (Renovate proposes only the version; the build
 stops until the checksum fits), for Pillow also `pyproject.toml` and `make lock`, then run `make apk`. Once
-python-for-android has these versions itself, remove `recipes/` and `p4a.local_recipes`.
+python-for-android has these versions itself, remove both recipes (and `p4a.local_recipes` with the last one).
+
+**Kivy**: `recipes/kivy` is python-for-android's recipe without `no-ast-str.patch`. Kivy 2.3.2 contains that change, and
+applying the patch again would silently undo it. Remove the folder once python-for-android's recipe is for Kivy 2.3.2 or
+newer.
 
 A made-up value in a test that Gitleaks takes for a secret is allowed one by one in `.gitleaks.toml`. A real one that
 was committed must be revoked first; removing it from the history does not undo its publication.
@@ -58,8 +62,8 @@ duplicates and the tests are left to `make review`, `make test` and GitHub Actio
 - A new push replaces the running checks of its pull request. Checks of `main` and releases are never cancelled.
 - The test image's layers are cached by `uv.lock`, `pyproject.toml` and `ci/test.Dockerfile`; only `main` writes that
   cache. The Android build cache is described in the README ("A release").
-- No check builds an APK: run `make apk` before merging a change of `buildozer.spec`, `ci/build.Dockerfile` or
-  `ci/build-apk.sh`.
+- No check builds an APK: run `make apk` before merging a change of `buildozer.spec`, `recipes/`, `ci/build.Dockerfile`
+  or `ci/build-apk.sh`.
 
 ## Dependency updates
 
@@ -71,7 +75,7 @@ duplicates and the tests are left to `make review`, `make test` and GitHub Actio
 | Security fixes | at once, outside the schedule and without approval |
 | Python packages, tools, Docker images, GitHub Actions | on Mondays, at least 7 days after their release, grouped, opened once the checks passed |
 | Major versions | after approval in the Dependency Dashboard (an issue of this repository) |
-| python-for-android, Buildozer, Kivy, Pillow, libjpeg-turbo, the Android libraries, Python | after approval: only `make apk` can test them |
+| python-for-android, Buildozer, Kivy, pyjnius, Pillow, libjpeg-turbo, the Android libraries, Python | after approval: only `make apk` can test them |
 
 Two updates are held back in the configuration (`allowedVersions`); raise the limit when the reason is gone:
 `androidx.browser` stays below 1.9, which needs `android.api` 36, and Python at 3.14 at most, the newest that Kivy 2.3.2

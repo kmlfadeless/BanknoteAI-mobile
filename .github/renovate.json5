@@ -30,7 +30,7 @@
       datasourceTemplate: "pypi",
     },
     {
-      description: "python-for-android: Python and pyjnius in the APK have the versions of its recipes",
+      description: "python-for-android: Python in the APK has the version of its recipe",
       customType: "regex",
       managerFilePatterns: ["/^buildozer\\.spec$/"],
       matchStrings: ["(?:^|\\n)p4a\\.branch = (?<currentValue>v[0-9.]+)"],
@@ -102,7 +102,7 @@
     },
     {
       description: "Compiled for the APK: only versions that python-for-android's recipes and those in recipes/ can build",
-      matchPackageNames: ["kivy", "pillow", "libjpeg-turbo/libjpeg-turbo"],
+      matchPackageNames: ["kivy", "pyjnius", "pillow", "libjpeg-turbo/libjpeg-turbo"],
       groupName: "Android build",
       dependencyDashboardApproval: true,
     },

@@ -8,11 +8,12 @@ source.include_patterns = assets/*.png,assets/*.ttf,assets/*.txt
 source.exclude_dirs = tests,bin,.buildozer,.github,.venv,.venv-hooks,ci,scripts,recipes,dist,keys,.idea
 version.regex = __version__ = ["'](.*)["']
 version.filename = %(source.dir)s/banknoteai/__init__.py
-# python3, kivy, pyjnius and android are built from python-for-android's own recipes, in the versions of its release
-# below (p4a.branch); pillow (shrinking photos before upload) from the newer one in recipes/. The others are plain Python packages that pip installs:
+# python3 and android are built from python-for-android's own recipes, in the versions of its release below
+# (p4a.branch); kivy and pyjnius too, in the versions here; pillow (shrinking photos before upload) from the newer recipe
+# in recipes/. The others are plain Python packages that pip installs:
 # without a version here it would take the newest one of the day. The app does not use chardet, filetype, six, setuptools:
 # the recipes of kivy and pyjnius bring them. The same versions are in pyproject.toml, for the tests.
-requirements = python3,kivy==2.3.2,pillow,pyjnius,android,requests==2.34.2,urllib3==2.8.1,certifi==2026.11.20,charset-normalizer==3.5.3,idna==3.22,tzdata==2026.6,chardet==7.7.0,filetype==1.2.0,six==1.17.0,setuptools==84.2.1
+requirements = python3,kivy==2.3.2,pillow,pyjnius==1.9.0,android,requests==2.34.2,urllib3==2.8.1,certifi==2026.11.20,charset-normalizer==3.5.3,idna==3.22,tzdata==2026.6,chardet==7.7.0,filetype==1.2.0,six==1.17.0,setuptools==84.2.1
 icon.filename = %(source.dir)s/assets/icon.png
 presplash.filename = %(source.dir)s/assets/presplash.png
 android.presplash_color = #f6f1e5
@@ -33,14 +34,16 @@ android.allow_backup = False
 android.manifest.intent_filters = intent_filters.xml
 android.manifest.launch_mode = singleTask
 # Links and the browser sign-in open in a tab inside the app (Custom Tabs); singleTask closes it when the sign-in
-# link comes back. The one-tap sign-in uses Credential Manager with Google's ID token option.
+# link comes back. browser stays below 1.9: from there it needs android.api 36, which also changes how Android treats
+# the app. The one-tap sign-in uses Credential Manager with Google's ID token option.
 android.gradle_dependencies = androidx.browser:browser:1.8.0,androidx.credentials:credentials:1.6.0,androidx.credentials:credentials-play-services-auth:1.6.0,com.google.android.libraries.identity.googleid:googleid:1.2.1
 android.enable_androidx = True
 android.release_artifact = apk
 android.debug_artifact = apk
-# Pinned, so a build does not change when python-for-android does (its recipes: Python 3.14.2, pyjnius 1.7.0).
+# Pinned, so a build does not change when python-for-android does (its recipes: Python 3.14.2).
 p4a.branch = v2026.05.09
-# Instead of its own: Pillow and libjpeg-turbo, whose versions there have known security holes.
+# Instead of its own: Pillow and libjpeg-turbo, whose versions there have known security holes; Kivy without a patch
+# that no longer fits.
 p4a.local_recipes = ./recipes
 
 [buildozer]

@@ -36,10 +36,10 @@ rm -rf "${BUILDOZER_BUILD_DIR:?}"/android/platform/build-*/build/venv
 
 # python-for-android keeps a package it finds installed, whatever its version, and a finished distribution with it. So
 # when the packages in buildozer.spec have changed since the last build in this cache, both are made anew. It also keeps
-# the unpacked source and the libraries of a recipe: when the recipes have changed (its release, or recipes/ here),
-# everything is compiled anew. Only these: the SDK, the NDK and the downloads stay.
+# the unpacked source and the libraries of a recipe: when the recipes have changed (its release, recipes/ here, or the
+# version of Kivy or pyjnius), everything is compiled anew. Only these: the SDK, the NDK and the downloads stay.
 packages=$(grep -E '^requirements *=' buildozer.spec)
-recipes=$(grep -E '^p4a\.' buildozer.spec; find recipes -name '*.py' -exec sha256sum {} + | sort)
+recipes=$(grep -E '^p4a\.' buildozer.spec; grep -oE '(kivy|pyjnius)==[0-9.]+' buildozer.spec; find recipes -name '*.py' -exec sha256sum {} + | sort)
 built=$BUILDOZER_BUILD_DIR/packages.txt
 built_recipes=$BUILDOZER_BUILD_DIR/recipes.txt
 if [ "$(cat "$built_recipes" 2>/dev/null)" != "$recipes" ]; then
@@ -77,6 +77,13 @@ for library in Pillow jpeg; do
         || { echo "The APK has $library '$found' instead of '$wanted'" >&2; exit 1; }
     echo "In the APK: $library $found"
 done
+for requirement in $(sed -n 's/^requirements *= *//p' buildozer.spec | tr ',' ' '); do
+    case $requirement in *==*) ;; *) continue ;; esac
+    name=$(printf '%s' "${requirement%%==*}" | tr '-' '_')
+    found=$(find "$packaged" -maxdepth 1 -iname "$name-*.dist-info" -exec sed -n 's/^Version: //p' {}/METADATA \;)
+    [ "$found" = "${requirement#*==}" ] || { echo "The APK has $name '$found' instead of '$requirement'" >&2; exit 1; }
+done
+echo "In the APK: every package of buildozer.spec in its version"
 printf '%s\n' "$packages" > "$built"
 printf '%s\n' "$recipes" > "$built_recipes"
 

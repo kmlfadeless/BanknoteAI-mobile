@@ -25,7 +25,7 @@ def pinned(packages) -> dict[str, str]:
 
 def test_the_tests_use_the_package_versions_of_the_apk():
     listed = setting("requirements").split(",")
-    assert {p for p in listed if "==" not in p} == {"python3", "pillow", "pyjnius", "android"}  # recipes
+    assert {p for p in listed if "==" not in p} == {"python3", "pillow", "android"}  # recipes
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     apk, computer = pinned(listed), pinned(project["dependencies"])
     assert set(computer) - set(apk) == {"pillow"}
