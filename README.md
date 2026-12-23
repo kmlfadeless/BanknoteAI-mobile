@@ -2,7 +2,8 @@
 
 The Android app of [BanknoteAI](https://banknote.lozhkin.dev): find a banknote or coin by description, by photo (with
 the camera or from the gallery), or both. Written in Python with [Kivy](https://kivy.org); it uses the website's `/api/`
-calls, so everything (search, limits, data rules) stays on the website. Android 10 or newer.
+calls, so everything (search, limits, data rules) stays on the website. Android 10 or newer. What is new:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## How it works
 
@@ -47,10 +48,10 @@ signing out closes the viewer. A photo removed meanwhile says so.
 meanwhile. So when an answer does not arrive, the app does not offer the old step again: it asks the server whether it
 is still at work (every 3 seconds, for up to 3 minutes; three times without a connection), then shows the chat as the
 server has it. Nothing is ever sent again by itself. A text that never arrived comes back into the text box, and photos
-that never arrived stay chosen, both together if they were sent together; what the server has is not given back. If the check itself
-fails, Check again does it once more, also after the chat was left and opened again. A step the server refuses because
-the chat has moved on (409) loads the chat again too. A request that was never sent (offline) needs no check: the
-buttons come back at once. Nothing can be sent while a chat is loading.
+that never arrived stay chosen, both together if they were sent together; what the server has is not given back. If the
+check itself fails, Check again does it once more, also after the chat was left and opened again. A step the server
+refuses because the chat has moved on (409) loads the chat again too. A request that was never sent (offline) needs no
+check: the buttons come back at once. Nothing can be sent while a chat is loading.
 
 **Time limits** (`banknoteai/api.py`): 10 seconds to connect (30 for photos, as the limit also covers sending them),
 then 20 for a page, 60 to 90 for the catalog and pictures, 180 for the assistant.
@@ -152,7 +153,7 @@ whatever its version, so `ci/build-apk.sh` installs the packages anew when the l
 that cache, and compiles everything anew when a recipe has. It then looks into the APK and stops if Pillow or
 libjpeg-turbo there is not the version of `recipes/`.
 
-**A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
+**A release:** raise `__version__` in `banknoteai/__init__.py` and describe the version in `CHANGELOG.md`, then push the tag `v<version>`. The workflow
 `Release APK` checks that the tag is the version, builds and signs the APK, runs the tests, the code checks and the secret
 scan beside it, and only if all succeeded publishes it at
 <https://banknote.lozhkin.dev/download/banknoteai.apk> (with `banknoteai.apk.sha256` and `version.txt`) and checks
