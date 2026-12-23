@@ -73,6 +73,10 @@ duplicates and the tests are left to `make review`, `make test` and GitHub Actio
 | Major versions | after approval in the Dependency Dashboard (an issue of this repository) |
 | python-for-android, Buildozer, Kivy, Pillow, libjpeg-turbo, the Android libraries, Python | after approval: only `make apk` can test them |
 
+Two updates are held back in the configuration (`allowedVersions`); raise the limit when the reason is gone:
+`androidx.browser` stays below 1.9, which needs `android.api` 36, and Python at 3.14 at most, the newest that Kivy 2.3.2
+has packages for.
+
 `buildozer.spec` and `pyproject.toml` name the same package versions, and a test compares them, so Renovate changes
 both in one pull request.
 

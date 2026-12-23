@@ -107,9 +107,16 @@
       dependencyDashboardApproval: true,
     },
     {
-      // The Dockerfile and requires-python change together, and only when Kivy has packages for the new version.
+      description: "From 1.9 it needs android.api 36, which also changes how Android treats the app",
+      matchPackageNames: ["androidx.browser:browser"],
+      allowedVersions: "/^1\\.[0-8]\\./",
+    },
+    {
+      // The Dockerfile and requires-python change together, and only when Kivy has packages for the new version: Kivy
+      // 2.3.2 has them up to Python 3.14.
       groupName: "Python",
       matchPackageNames: ["python"],
+      allowedVersions: "/^3\\.1[34]\\b/",
       minimumReleaseAge: null, // tags like 3.13-slim are pushed again every few days
       dependencyDashboardApproval: true,
     },
