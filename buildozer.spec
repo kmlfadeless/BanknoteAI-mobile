@@ -5,14 +5,13 @@ package.domain = dev.lozhkin
 source.dir = .
 source.include_exts = py,png,xml,ttf,txt
 source.include_patterns = assets/*.png,assets/*.ttf,assets/*.txt
-source.exclude_patterns = requirements-dev.txt
-source.exclude_dirs = tests,bin,.buildozer,.github,.venv,ci,scripts,dist,keys,.idea
+source.exclude_dirs = tests,bin,.buildozer,.github,.venv,.venv-hooks,ci,scripts,dist,keys,.idea
 version.regex = __version__ = ["'](.*)["']
 version.filename = %(source.dir)s/banknoteai/__init__.py
 # python3, kivy, pillow (shrinking photos before upload), pyjnius and android are built from python-for-android's own
 # recipes, in the versions of its release below (p4a.branch). The others are plain Python packages that pip installs:
 # without a version here it would take the newest one of the day. The app does not use chardet, filetype, six, setuptools:
-# the recipes of kivy and pyjnius bring them. The same versions are in requirements-dev.txt, for the tests.
+# the recipes of kivy and pyjnius bring them. The same versions are in pyproject.toml, for the tests.
 requirements = python3,kivy==2.3.1,pillow,pyjnius,android,requests==2.34.2,urllib3==2.8.1,certifi==2026.11.20,charset-normalizer==3.5.3,idna==3.22,tzdata==2026.6,chardet==7.7.0,filetype==1.2.0,six==1.17.0,setuptools==84.2.1
 icon.filename = %(source.dir)s/assets/icon.png
 presplash.filename = %(source.dir)s/assets/presplash.png

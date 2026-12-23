@@ -1,0 +1,87 @@
+# Packages of the app on a computer (tests, checks, development), locked in uv.lock. After a change here: `make lock`.
+# The APK takes its packages from buildozer.spec; what is in both has the same version (tests/test_build.py).
+[project]
+name = "banknoteai-mobile"
+version = "0"  # the app's version is __version__ in banknoteai/__init__.py
+description = "The Android app of BanknoteAI, written in Python with Kivy"
+requires-python = "==3.13.*"  # the newest Python that Kivy 2.3.1 has ready-made packages for; the APK has 3.14
+dependencies = [
+    "kivy==2.3.1",
+    "pillow==11.3.0",  # the version of the python-for-android recipe (p4a.branch in buildozer.spec)
+    "requests==2.34.2",
+    "urllib3==2.8.1",
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "idna==3.22",
+    "tzdata==2026.6",
+]
+
+[dependency-groups]
+test = ["pytest==9.2.0"]
+lint = [  # scripts/check.sh
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "types-requests==2.33.0.20261030",
+    "pylint==4.2.1",  # only its duplicate code check (R0801), which Ruff does not have
+    "shellcheck-py==0.12.0.1",
+    "actionlint-py==1.7.12.25",
+    "radon==6.0.1",
+    "vulture==2.16",
+    "pip-audit==2.10.1",
+]
+hooks = ["pre-commit==4.7.0"]  # only for the git hooks (scripts/hooks.sh), not in the image
+
+[tool.uv]
+package = false
+default-groups = ["test", "lint"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# --- Static analysis: what blocks and what only reports is in scripts/check.sh -----------------------------------------
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "F",             # Pyflakes: unused imports and variables, undefined names
+    "E4", "E5", "E7", "E9", "W",
+    "B",             # bugbear: common mistakes
+    "C4", "PIE", "SIM", "RET", "UP", "RUF",
+    "PLE", "PLW",
+    "S",             # security (Bandit's rules)
+    "C90",           # complexity, see max-complexity
+]
+ignore = [
+    "B905",     # zip() without strict=: a style choice here, the lists are built together
+    "RUF001", "RUF002", "RUF003",  # typographic characters are intended
+    "RUF012",   # class attributes that are never changed
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]  # asserts, made-up tokens
+
+[tool.mypy]
+files = ["banknoteai", "main.py"]
+python_version = "3.13"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["kivy.*", "jnius.*", "android.*"]  # no type information; jnius and android exist on the phone only
+ignore_missing_imports = true
+
+[tool.pylint.similarities]
+min-similarity-lines = 6
+ignore-imports = true
+ignore-docstrings = true
+ignore-comments = true
+ignore-signatures = true
+
+[tool.vulture]
+paths = ["banknoteai", "main.py"]
+min_confidence = 60

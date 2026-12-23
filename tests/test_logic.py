@@ -282,21 +282,6 @@ def test_what_became_of_an_action_whose_answer_was_lost():
     assert outcome(view(hello, phase="choose_kind"), [], "choose_kind") == "missing"
 
 
-def test_the_tests_use_the_package_versions_of_the_apk():
-    import re
-    from importlib.metadata import version
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    [line] = re.findall(r"^requirements = (.*)$", (root / "buildozer.spec").read_text(encoding="utf-8"), re.M)
-    apk = dict(p.split("==") for p in line.split(",") if "==" in p)
-    assert {p for p in line.split(",") if "==" not in p} == {"python3", "pillow", "pyjnius", "android"}  # recipes
-    dev = dict(p.split("==") for p in (root / "requirements-dev.txt").read_text().splitlines() if "==" in p)
-    shared = set(apk) & set(dev)
-    assert {"kivy", "requests", "urllib3", "certifi", "charset-normalizer", "idna", "tzdata"} <= shared
-    assert all(apk[name] == dev[name] == version(name) for name in shared) and dev["pillow"] == version("pillow")
-
-
 def test_the_token_and_verifier_are_kept_in_one_private_file(tmp_path):
     storage = Storage(str(tmp_path))
     assert storage.get() is None and storage.verifier is None

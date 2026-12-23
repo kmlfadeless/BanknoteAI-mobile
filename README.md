@@ -82,19 +82,20 @@ of a credited Commons picture (or none loads), the credit line goes, as on the w
 ## Tests
 
 The tests run the logic, the website's calls against a fake server, and the real screens on a virtual display
-(no network), in Docker: `make test`, or `bash scripts/test.sh` (from Git Bash on Windows). The script runs:
-
-```sh
-docker build -t banknoteai-mobile-test -f ci/test.Dockerfile .
-docker run --rm --network none -v "$PWD:/app:ro" -e HOME=/tmp banknoteai-mobile-test
-```
+(no network), in Docker: `make test`. The image (`ci/test.Dockerfile`) has the packages of `uv.lock`, installed with
+`uv sync --locked`, so the tests run with the same versions here and in GitHub Actions. One file or test only:
+`bash scripts/test.sh tests/test_logic.py -k markup` (from Git Bash on Windows).
 
 ## Running it on a computer
 
+With [uv](https://docs.astral.sh/uv/), which also gets the right Python:
+
 ```sh
-pip install -r requirements-dev.txt
-BANKNOTEAI_URL=https://banknote.lozhkin.dev python main.py
+uv sync --locked
+BANKNOTEAI_URL=https://banknote.lozhkin.dev uv run python main.py
 ```
+
+PowerShell sets the address first: `$env:BANKNOTEAI_URL = "https://banknote.lozhkin.dev"`.
 
 On a computer the browser cannot hand the sign-in back to the app: after signing in, copy the "Open the app" link
 from the page into the field on the sign-in screen.
@@ -118,8 +119,8 @@ The first build downloads the Android SDK and NDK and compiles Python, Kivy and 
 kept in the Docker volume `banknoteai-android-build`, so later builds take a few minutes.
 
 **Package versions.** `buildozer.spec` names the version of every Python package pip installs into the APK; Python,
-Pillow and pyjnius have those of the python-for-android release (`p4a.branch`). `requirements-dev.txt` has the same
-versions for the tests, and a test compares the two. python-for-android keeps a package it finds installed whatever its
+Pillow and pyjnius have those of the python-for-android release (`p4a.branch`). `pyproject.toml` has the same versions
+for the tests, and a test compares the two. python-for-android keeps a package it finds installed whatever its
 version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in that cache.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
