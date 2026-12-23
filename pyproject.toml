@@ -4,6 +4,8 @@
 name = "banknoteai-mobile"
 version = "0"  # the app's version is __version__ in banknoteai/__init__.py
 description = "The Android app of BanknoteAI, written in Python with Kivy"
+license = "LicenseRef-Proprietary"  # all rights reserved, not open source (LICENSE)
+license-files = ["LICENSE", "assets/MaterialIcons-LICENSE.txt"]
 requires-python = "==3.14.*"  # as in the APK; the newest that Kivy 2.3.2 has ready-made packages for
 dependencies = [
     "kivy==2.3.2",
