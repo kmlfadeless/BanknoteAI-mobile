@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -28,6 +28,16 @@ LOOK_TRIES = 3  # without a connection
 CHECKING = "The connection was interrupted. Checking your chat…"
 
 
+class Draft(NamedTuple):
+    """What is in the text box and chosen in the photo panel, but not sent: kept per chat, in memory only."""
+
+    text: str = ""
+    photos: tuple[bytes, ...] = ()
+
+
+NOTHING = Draft()
+
+
 @dataclass
 class Turn:
     """One action sent to the assistant: what is needed to show its answer or, if that is lost, to find out what
@@ -40,8 +50,7 @@ class Turn:
     sent: list[Card]  # the customer's message on the screen; photos and the words with them are two
     user_text: str
     done: Callable | None = None
-    draft: str = ""
-    photos: list[bytes] = field(default_factory=list)
+    unsent: Draft = NOTHING  # what was typed and chosen for it: given back if the server did not take it
     # (button, its message, its place): put back if the action was not carried out
     origin: tuple[AppButton, Any, int] | None = None
     error: Exception | None = None
@@ -75,7 +84,7 @@ class Recovery:
     def start(self, turn: Turn) -> None:
         turn.generation, turn.looked_since = self.screen.generation, time.monotonic()
         turn.failures, turn.quiet = 0, False
-        self.screen.hold(sending_photos=bool(turn.photos))
+        self.screen.hold(sending_photos=bool(turn.unsent.photos))
         self.screen.show_working(Working(turn.chat_id, CHECKING if turn.unsure else "Updating the chat…", ask=False))
         self.screen.to_bottom()
         if turn.unsure:
@@ -145,7 +154,7 @@ class Recovery:
     def outcome(turn: Turn, view: dict) -> str:
         """"answered", "taken" or "missing" (turn_outcome); an action the server refused or broke off counts as
         missing: what was typed or chosen for it is given back."""
-        return turn_outcome(view, turn.asked, turn.phase, turn.draft) if turn.unsure else "missing"
+        return turn_outcome(view, turn.asked, turn.phase, turn.unsent.text) if turn.unsure else "missing"
 
     def settle(self, turn: Turn, view: dict) -> None:
         """The chat as the server has it. What it did not take comes back: the text and the photos if they never
@@ -157,10 +166,10 @@ class Recovery:
         screen.waiting = False
         screen.stop_working()
         screen.photo_step.clear()
-        if outcome == "missing" or (outcome == "taken" and view.get("phase") == "await_photos"):
-            screen.photo_step.photos = list(turn.photos)
+        if outcome == "missing":
+            screen.give_back(turn.unsent)
+        elif outcome == "taken" and view.get("phase") == "await_photos":
+            screen.give_back(Draft(photos=turn.unsent.photos))
         notice = {"missing": problem_text(turn.error) if turn.error is not None else "",
                   "taken": "The assistant did not answer your last message. Please try again."}.get(outcome, "")
         screen.show_view(view, notice)
-        if outcome == "missing":
-            screen.give_back(turn.draft)

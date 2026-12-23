@@ -6,6 +6,8 @@ import pytest
 pytest.importorskip("kivy")
 
 from banknoteai.api import NO_CONNECTION, ApiError
+from banknoteai.ui.photo_step import Incoming
+from banknoteai.ui.recovery import Draft
 from tests.screens import VIEW, a_photo, buttons, press, texts
 
 LOST = {"message": NO_CONNECTION, "unsure": True}
@@ -145,7 +147,7 @@ def test_a_text_without_an_answer_is_said_and_not_put_back(chat):
 @pytest.mark.parametrize("arrives, kept", [(True, 0), (False, 1)])
 def test_photos_stay_chosen_only_while_the_server_waits_for_them(chat, arrives, kept):
     screen, server = chat("await_photos")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     ticks()
     server.lose, server.arrives = True, arrives
     press(screen, "Send photo")
@@ -159,7 +161,7 @@ def test_photos_stay_chosen_only_while_the_server_waits_for_them(chat, arrives, 
 def test_photos_with_words_come_back_together_or_not_at_all(chat, phase, arrives):
     screen, server = chat(phase)
     for _ in range(2):  # the same words once more: the second time they count as received only if they were
-        screen.photo_step.received([a_photo()], None)
+        Incoming(screen.photo_step)([a_photo()], None)
         ticks()
         screen.input.text = "with a red seal"
         server.lose, server.arrives = True, arrives
@@ -175,7 +177,7 @@ def test_photos_with_words_come_back_together_or_not_at_all(chat, phase, arrives
 
 def test_photos_are_kept_through_leaving_the_chat_with_a_lost_answer(chat):
     screen, server = chat("describe")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     ticks()
     screen.input.text = "with a red seal"
     server.lose, server.arrives = True, False
@@ -202,7 +204,7 @@ def test_a_lost_answer_about_photo_and_words_brings_the_question_back(chat):
 
 def test_without_a_connection_the_customer_can_check_again_and_loses_nothing(chat):
     screen, server = chat("await_photos")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     ticks()
     server.lose, server.arrives, server.offline = True, False, True
     press(screen, "Send photo")
@@ -255,7 +257,7 @@ def test_a_chat_left_during_the_check_goes_on_with_it_when_opened_again(app, cha
 
 def test_another_account_never_sees_the_check_of_the_last_one(app, chat):
     screen, server = chat("await_photos")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     ticks()
     server.lose, server.arrives = True, False
     press(screen, "Send photo")
@@ -312,7 +314,7 @@ def test_a_refused_step_keeps_the_photos_and_the_text(chat):
     def busy(*_args):
         raise ApiError("Your other answers are still being prepared.", 409)
     screen, server = chat("await_photos")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     ticks()
     server.app.api.replies |= {"submit_photos": busy, "send": busy}
     screen.input.text = "with a red seal"
@@ -389,7 +391,7 @@ def test_a_chat_that_could_not_be_loaded_takes_no_text_until_it_is(app):
         raise ApiError(NO_CONNECTION)
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="describe", messages=[])
-    screen.drafts["c1"] = "half typed"
+    screen.drafts["c1"] = Draft("half typed")
     app.api.replies["chat"] = offline
     app.go("chat", chat_id="c1")
     assert screen.composer.disabled and screen.input.text == "half typed"
@@ -557,3 +559,188 @@ def test_no_empty_strip_above_the_text_box(app):
     app.go("chat", chat_id="c1")
     ticks(2)
     assert app.screens.get_screen("chat").buttons.height == 0
+
+
+# --- What was not sent, through leaving the chat ----------------------------------------------------------------------
+def never_sent(*_args):
+    raise ApiError(NO_CONNECTION)
+
+
+def choose(screen, count=1):
+    Incoming(screen.photo_step)([a_photo()] * count, None)
+    ticks()
+
+
+@pytest.mark.parametrize("photos", [0, 2])
+@pytest.mark.parametrize("failure", [never_sent, "refused"])
+def test_what_was_never_sent_is_there_when_the_chat_is_opened_again(app, later, photos, failure):
+    """Left before the connection failed for certain: nothing reached the server, so all of it comes back."""
+    def refused(*_args):
+        raise ApiError("Too many requests at once.", 429)
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    call = "submit_photos" if photos else "send"
+    app.api.replies[call] = refused if failure == "refused" else failure
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    if photos:
+        screen.photo_step.photos = [a_photo()] * photos
+    write(screen, "with a red seal")
+    app.go("chats")
+    later(call, "a")
+    app.go("chat", chat_id="b")  # another chat between: it gets nothing of it
+    later("chat", "b")
+    assert screen.input.text == "" and not screen.photo_step.photos
+    for _ in range(2):  # also when it is only looked at and left again
+        app.go("chats")
+        app.go("chat", chat_id="a")
+        later("chat", "a")
+        assert screen.input.text == "with a red seal" and len(screen.photo_step.photos) == photos
+        assert not screen.waiting and not screen.send_button.disabled
+    assert len([c for c in app.api.calls if c[0] == call]) == 1  # never sent again by itself
+    screen.send_button.dispatch("on_release")
+    assert len([c for c in app.api.calls if c[0] == call]) == 2
+
+
+def test_what_was_never_sent_comes_back_in_a_chat_opened_before_the_failure(app, later):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.api.replies["submit_photos"] = never_sent
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    screen.photo_step.photos = [a_photo()]
+    write(screen, "with a red seal")
+    app.go("chats")
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    assert screen.waiting
+    later("submit_photos", "a")
+    later("chat", "a")
+    assert screen.input.text == "with a red seal" and len(screen.photo_step.photos) == 1 and not screen.waiting
+    assert NO_CONNECTION in texts(screen)
+
+
+def test_chosen_photos_and_text_wait_for_a_chat_that_was_left_or_did_not_load(app):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="a")
+    choose(screen)
+    screen.input.text = "half typed"
+    app.go("chat", chat_id="b")
+    assert not screen.photo_step.photos and screen.input.text == ""
+    app.api.replies["chat"] = never_sent
+    app.go("chat", chat_id="a")
+    del app.api.replies["chat"]
+    press(screen, "Try again")
+    assert len(screen.photo_step.photos) == 1 and screen.input.text == "half typed" and not screen.drafts
+    screen.input.text = ""
+    screen.photo_step.remove(0)
+    app.go("chats")
+    app.go("chat", chat_id="a")
+    assert not screen.photo_step.photos and screen.input.text == ""  # taken away by hand: not brought back
+    choose(screen)
+    app.signed_in()  # another account
+    assert not screen.drafts and not screen.photo_step.photos
+
+
+def test_sent_photos_do_not_come_back_as_unsent(app, later):
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="await_photos", messages=[])
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    screen.photo_step.photos = [a_photo()]
+    screen.send()
+    app.go("chats")
+    later("submit_photos", "a")
+    app.go("chat", chat_id="a")
+    later("chat", "a")
+    assert not screen.photo_step.photos and not screen.drafts
+
+
+# --- A photo that is still being read ---------------------------------------------------------------------------------
+@pytest.fixture
+def reading(app):
+    """The chat with a photo chosen that is still being downloaded from the cloud, and what will bring it."""
+    screen = app.screens.get_screen("chat")
+    app.api.view = dict(VIEW, phase="describe", photo_question=True,
+                        messages=[{"role": "assistant", "text": "The photo shows 10, you wrote 20."}])
+    app.go("chat", chat_id="c1")
+    screen.input.text = "with a red seal"
+    incoming = Incoming(screen.photo_step)
+    incoming.reading()
+    return screen, incoming
+
+
+def sent(app):
+    return [c for c in app.api.calls if c[0] in ("send", "submit_photos")]
+
+
+def test_nothing_is_sent_while_a_photo_is_being_prepared(app, reading, monkeypatch):
+    from banknoteai.ui import photo_step
+
+    screen, incoming = reading
+    screen.send()  # at once, before the screen has shown it
+    assert not sent(app) and screen.input.text == "with a red seal"
+    ticks()
+    assert "Preparing your photo" in texts(screen) and screen.send_button.disabled
+    assert not buttons(screen, "Choose photos") and all(b.disabled for b in buttons(screen, "The photo is right"))
+    assert not screen.post(app.api.show_held, "Continue")  # nor with a button in a message
+    held = []
+    monkeypatch.setattr(photo_step, "run", lambda *call: held.append(call))
+    incoming([a_photo()], None)  # downloaded; now it is made smaller
+    ticks()
+    screen.send()
+    assert not sent(app) and screen.send_button.disabled
+    work, done, _failed = held.pop()
+    done(work())
+    assert "Preparing your photo" not in texts(screen) and not screen.send_button.disabled
+    assert not any(b.disabled for b in buttons(screen, "The photo is right"))
+    screen.send_button.dispatch("on_release")
+    [(name, (_chat_id, photos, words), _)] = sent(app)
+    assert name == "submit_photos" and len(photos) == 1 and words == "with a red seal"
+
+
+@pytest.mark.parametrize("raw, problem, said", [([b"not a photo"], None, "Please choose JPEG"),
+                                                ([], "The photo could not be read.", "could not be read"),
+                                                ([], None, "")])
+def test_a_photo_that_fails_gives_send_back(app, reading, raw, problem, said):
+    screen, incoming = reading
+    incoming(raw, problem)
+    ticks(2)
+    assert not screen.photo_step.preparing and not screen.send_button.disabled and said in texts(screen)
+
+
+def test_a_crash_while_preparing_gives_send_back(app, reading, monkeypatch):
+    from banknoteai.ui import photo_step
+
+    def crash(_data):
+        raise RuntimeError("java.lang.secret")
+    monkeypatch.setattr(photo_step, "prepare", crash)
+    screen, incoming = reading
+    incoming([a_photo()], None)
+    ticks(2)
+    assert not screen.send_button.disabled and "could not be read" in texts(screen) and "secret" not in texts(screen)
+
+
+def test_a_download_can_be_cancelled_and_is_then_dropped(app, reading):
+    screen, incoming = reading
+    ticks()
+    press(screen, "Cancel")
+    assert not screen.send_button.disabled and buttons(screen, "Choose photos")
+    incoming([a_photo()], None)
+    ticks(2)
+    assert not screen.photo_step.photos and not screen.send_button.disabled
+    screen.send()
+    assert [c[0] for c in sent(app)] == ["send"]
+
+
+def test_a_photo_being_prepared_does_not_hold_up_another_chat(app, reading):
+    screen, incoming = reading
+    app.api.view = dict(VIEW, phase="describe", messages=[])
+    app.go("chat", chat_id="b")
+    incoming.reading()  # Android says so late
+    ticks()
+    assert not screen.photo_step.preparing and not screen.send_button.disabled
+    incoming([a_photo()], None)
+    ticks(2)
+    assert not screen.photo_step.photos

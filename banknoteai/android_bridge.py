@@ -210,8 +210,9 @@ def start(on_link: Callable[[str], None]) -> str | None:
 
 
 # --- Photos ---------------------------------------------------------------------------------------------------------
-def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
-    """Opens the camera app; done(photos, problem) is called on a background thread."""
+def take_photo(done: Callable[[list[bytes], str | None], None], reading: Callable[[], None]) -> None:
+    """Opens the camera app; done(photos, problem) is called on a background thread, reading() before that, as soon as
+    there is a photo to read."""
     if not ANDROID:
         done([], "There is no camera here.")
         return
@@ -229,7 +230,7 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         intent.putExtra(MediaStore.EXTRA_OUTPUT, cast("android.os.Parcelable", uri))
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        _pending[CAMERA_REQUEST] = (done, (uri, name))
+        _pending[CAMERA_REQUEST] = (done, reading, (uri, name))
         activity.startActivityForResult(intent, CAMERA_REQUEST)
     except Exception as error:  # pragma: no cover - no camera app, ...
         log.warning("camera failed: %s", type(error).__name__)
@@ -239,8 +240,9 @@ def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
         done([], "The camera could not be opened.")
 
 
-def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 2) -> None:
-    """Opens the photo picker (Android 13+) or the file chooser; done(photos, problem) on a background thread."""
+def choose_photos(done: Callable[[list[bytes], str | None], None], reading: Callable[[], None],
+                  limit: int = 2) -> None:
+    """Opens the photo picker (Android 13+) or the file chooser; done and reading as for take_photo."""
     if not ANDROID:
         done([], "Choosing photos is done in the app on a computer.")
         return
@@ -254,7 +256,7 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 
             intent.setType("image/*")
             intent.addCategory(Intent.CATEGORY_OPENABLE)
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
-        _pending[GALLERY_REQUEST] = (done, None)
+        _pending[GALLERY_REQUEST] = (done, reading, None)
         PythonActivity.mActivity.startActivityForResult(intent, GALLERY_REQUEST)
     except Exception as error:  # pragma: no cover
         log.warning("photo picker failed: %s", type(error).__name__)
@@ -262,9 +264,12 @@ def choose_photos(done: Callable[[list[bytes], str | None], None], limit: int = 
 
 
 def read_in_background(read: Callable[[], list[bytes]], done: Callable[[list[bytes], str | None], None],
-                       problem: str | None = None) -> None:
-    """done(read(), problem) on a thread of its own: a photo that is only in the cloud is downloaded while it is
-    read, which would freeze Android's main thread. (pyjnius detaches the thread from Java when it ends.)"""
+                       reading: Callable[[], None], problem: str | None = None) -> None:
+    """reading() at once, then done(read(), problem) on a thread of its own: a photo that is only in the cloud is
+    downloaded while it is read, which would freeze Android's main thread. (pyjnius detaches the thread from Java when
+    it ends.)"""
+    reading()
+
     def work():
         try:
             photos, said = read(), problem
@@ -282,7 +287,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
     lasts as long as the activity), the files are read in the background."""
     if request not in _pending:
         return
-    done, camera = _pending.pop(request)
+    done, reading, camera = _pending.pop(request)
     try:
         if request == CAMERA_REQUEST:
             uri, name = camera
@@ -292,7 +297,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
                     return [_read(uri)] if result == RESULT_OK else []
                 finally:
                     _discard_camera_entry(uri.toString(), name)  # not kept in the gallery
-            read_in_background(camera_photo, done)
+            read_in_background(camera_photo, done, reading if result == RESULT_OK else lambda: None)
             return
         if result != RESULT_OK or intent is None:
             done([], None)
@@ -303,7 +308,7 @@ def _activity_result(request: int, result: int, intent) -> None:  # pragma: no c
             uris = [clip.getItemAt(i).getUri() for i in range(clip.getItemCount())]
         elif intent.getData() is not None:
             uris = [intent.getData()]
-        read_in_background(lambda: [_read(uri) for uri in uris[:2]], done,
+        read_in_background(lambda: [_read(uri) for uri in uris[:2]], done, reading,
                            "At most two photos: the first two are used." if len(uris) > 2 else None)
     except Exception as error:
         log.warning("reading a photo failed: %s", type(error).__name__)

@@ -66,6 +66,13 @@ says "Send photo" or "Send 2 photos" when there are no words; it is off, as "Sen
 and words are one request (`POST /api/chat/<id>/photo` with `photos` and `text`); the server keeps them as two messages,
 what it read from the photos and the customer's words, and the chat shows them so.
 
+While a chosen photo is still being read, downloaded from the cloud or made ready, the panel says "Preparing your
+photo…" and nothing can be sent: the photo would be left out. "Cancel" goes on without it.
+
+Text and photos that were not sent stay with their chat when it is left and opened again, also when they were on their
+way and the connection failed for certain. They are never sent by themselves, are kept in memory only and go with a
+sign-out. A photo still being prepared when its chat is left is dropped.
+
 When the two contradict each other, the server asks which is right (`photo_question`, also after the chat is opened
 again). "The photo is right" and "My description is right" send exactly these words as a message; the correct details
 can be typed instead.

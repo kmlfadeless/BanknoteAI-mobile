@@ -7,6 +7,7 @@ pytest.importorskip("kivy")
 
 from banknoteai.api import ApiError
 from banknoteai.ui.background import run as real_run  # the fixture replaces it with a synchronous one
+from banknoteai.ui.photo_step import Incoming
 from tests.screens import PICKER, VIEW, a_photo, buttons, press, texts
 
 def test_every_page_opens(app):
@@ -75,11 +76,11 @@ def test_the_photo_step_sends_prepared_photos(app):
     assert not [c for c in app.api.calls if c[0] in ("send", "submit_photos")]  # nothing chosen, nothing typed
     photo = io.BytesIO()
     Image.new("RGB", (4000, 3000)).save(photo, "JPEG")
-    screen.photo_step.received([photo.getvalue()], None)
+    Incoming(screen.photo_step)([photo.getvalue()], None)
     from kivy.clock import Clock
     Clock.tick()
     assert len(screen.photo_step.photos) == 1 and not screen.send_button.disabled
-    screen.photo_step.received([b"not a photo"], None)
+    Incoming(screen.photo_step)([b"not a photo"], None)
     Clock.tick()
     assert "Please choose JPEG, PNG or WebP photos." in texts(screen)
     press(screen, "Send photo")
@@ -312,7 +313,7 @@ def test_photos_taken_for_one_chat_are_not_offered_in_another(app):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
     app.go("chat", chat_id="a")
-    hand_back = screen.photo_step.receiver()  # the camera is open for chat A
+    hand_back = Incoming(screen.photo_step)  # the camera is open for chat A
     app.go("chat", chat_id="b")
     photo = io.BytesIO()
     Image.new("RGB", (40, 30)).save(photo, "JPEG")
@@ -765,7 +766,7 @@ def test_send_says_what_it_sends(app):
     from banknoteai.ui.widgets import AppButton
 
     def choose():
-        screen.photo_step.received([a_photo()], None)
+        Incoming(screen.photo_step)([a_photo()], None)
         Clock.tick()
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
@@ -805,7 +806,7 @@ def test_photos_and_words_go_in_one_request_and_show_as_two_messages(app):
     app.go("chat", chat_id="c1")
     assert "Add one or two photos, describe it below, or both" in texts(screen)
     screen.input.text = "  a red note, 1990 "
-    screen.photo_step.received([a_photo(), a_photo()], None)
+    Incoming(screen.photo_step)([a_photo(), a_photo()], None)
     Clock.tick()
     assert screen.input.text == "  a red note, 1990 "  # choosing photos keeps what was typed
     app.api.replies["submit_photos"] = lambda *_args: {
@@ -870,12 +871,12 @@ def test_photos_that_come_after_the_step_are_not_kept_for_later(app):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="describe", messages=[])
     app.go("chat", chat_id="c1")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     Clock.tick()
     assert screen.photo_step.photos
     screen.show_phase("results")  # chosen, then the list came
     assert not screen.photo_step.photos and screen.send_button.text == "Send"
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     Clock.tick()
     assert not screen.photo_step.photos
 
@@ -895,7 +896,7 @@ def test_a_later_question_for_another_photo_takes_photos_or_words(app):
         screen.send_button.dispatch("on_release")
         assert app.api.calls[-1] == ("send", ("c1", words), {})
     assert buttons(screen, "Continue without another photo") and buttons(screen, "Choose photos")
-    screen.photo_step.received([a_photo()], None)
+    Incoming(screen.photo_step)([a_photo()], None)
     Clock.tick()
     screen.send_button.dispatch("on_release")
     name, (chat_id, sent, text), _ = app.api.calls[-1]

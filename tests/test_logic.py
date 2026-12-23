@@ -245,7 +245,7 @@ def test_photos_are_read_on_a_thread_of_their_own():
 
     from banknoteai import android_bridge as bridge
 
-    results = queue.Queue()
+    results, started = queue.Queue(), threading.Event()
 
     def done(photos_, problem):
         results.put((photos_, problem, threading.current_thread()))
@@ -255,12 +255,13 @@ def test_photos_are_read_on_a_thread_of_their_own():
 
     def broken():
         raise RuntimeError("java.io.FileNotFoundException: content://secret")
-    bridge.read_in_background(lambda: [b"1"], done, "At most two photos: the first two are used.")
+    bridge.read_in_background(lambda: [b"1"], done, started.set, "At most two photos: the first two are used.")
+    assert started.is_set()  # said at once: nothing is sent without the photo meanwhile
     read, problem, thread = results.get(timeout=5)
     assert read == [b"1"] and problem.startswith("At most two") and thread is not threading.current_thread()
-    bridge.read_in_background(too_large, done)
+    bridge.read_in_background(too_large, done, started.set)
     assert results.get(timeout=5)[:2] == ([], photos.TOO_LARGE)
-    bridge.read_in_background(broken, done)
+    bridge.read_in_background(broken, done, started.set)
     assert results.get(timeout=5)[:2] == ([], "The photo could not be read.")
 
 

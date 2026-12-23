@@ -4,7 +4,7 @@ the period), the text box for words, photos or both, and sending. Its parts: the
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 from kivy.app import App
@@ -18,10 +18,11 @@ from kivy.uix.textinput import TextInput
 
 from banknoteai.chatlogic import (KINDS, PERIODS, PHOTO_ANSWERS, WANTS, active_picker, controls, customer_messages,
                                   delete_choices, last_list_index, plain, send_label, text_hint, usage_line)
+from banknoteai.config import MAX_PHOTOS
 from banknoteai.markup import to_markup
 from banknoteai.ui.background import run, while_current
 from banknoteai.ui.photo_step import PhotoStep, thumbnails
-from banknoteai.ui.recovery import Recovery, Turn, problem_text
+from banknoteai.ui.recovery import NOTHING, Draft, Recovery, Turn, problem_text
 from banknoteai.ui.results import PickerView, cards_view, offers_column, own_photos_row
 from banknoteai.ui.widgets import (CARD, DANGER, DANGER_SOFT, GREEN_SOFT, HISTORY_TINT, INK, MUTED, AppButton, Card,
                                    Column, IconButton, Row, Text, Title, dialog, message, tick_row)
@@ -55,7 +56,7 @@ class ChatScreen(Screen):
         self.generation = 0
         self.working: Working | None = None
         self.pending: set[str] = set()  # chats with an answer still on its way (asked before they were left)
-        self.drafts: dict[str, str] = {}  # text typed but not sent, per chat
+        self.drafts: dict[str, Draft] = {}  # typed and chosen but not sent, per chat that was left
         self.photo_step = PhotoStep(self)
         self.recovery = Recovery(self)
 
@@ -93,12 +94,14 @@ class ChatScreen(Screen):
 
     def leave(self):
         """The chat is left (another chat, another page): its answers still on their way are dropped, its progress is
-        no longer asked about, and the text typed in it is kept for when it is opened again."""
+        no longer asked about, and the text and the photos not sent yet are kept for when it is opened again. (Opening a
+        chat leaves the last one a second time: an empty text box then says nothing about what is kept already.)"""
         self.generation += 1
         self.stop_working()
         self.waiting = False
-        if self.chat_id:
-            self.drafts[self.chat_id] = self.input.text
+        unsent = Draft(self.input.text, tuple(self.photo_step.photos))
+        if self.chat_id and (unsent.text.strip() or unsent.photos):
+            self.drafts[self.chat_id] = unsent
 
     def reset(self):
         """Signed out or another account: nothing of the chat stays (messages, chosen photos, typed text)."""
@@ -121,16 +124,16 @@ class ChatScreen(Screen):
         self.update_send()
 
     # --- Opening a chat ---------------------------------------------------------------------------------------------
-    def open(self, chat_id: str = "", notice: str = "", draft: str = "", **_kwargs):
-        """notice: a line shown under the messages once loaded (why the chat was loaded again). draft: text to put
-        back in the text box if it is empty (a message that could not be sent)."""
+    def open(self, chat_id: str = "", notice: str = "", **_kwargs):
+        """notice: a line shown under the messages once loaded (why the chat was loaded again)."""
         self.leave()
         self.back_button.rename(BACK_LABELS.get(App.get_running_app().back_to, "Chats"))
         if chat_id:
             self.chat_id = chat_id
         chat_id = self.chat_id
-        self.input.text = self.drafts.pop(chat_id, "") or draft
         self.empty()
+        unsent = self.drafts.pop(chat_id, NOTHING)
+        self.input.text, self.photo_step.photos = unsent.text, list(unsent.photos)
         self.messages.add_widget(Text("Loading…", color=MUTED))
         self.call(lambda: _api().chat(chat_id), lambda view: self.opened(view, notice), self.failed_to_open)
 
@@ -145,16 +148,18 @@ class ChatScreen(Screen):
             self.hold()
             self.show_working(Working(self.chat_id))
 
-    def refresh(self, chat_id: str, notice: str = "", draft: str = ""):
+    def refresh(self, chat_id: str, notice: str = "", unsent: Draft = NOTHING):
         """An answer for a chat that was left came: the chat is loaded again if it is on the screen (it then shows
-        that answer); otherwise an unsent text waits for it."""
+        that answer). What could not be sent waits for it, and is never sent by itself."""
+        if unsent != NOTHING:
+            self.drafts.setdefault(chat_id, unsent)
         if self.chat_id == chat_id and self.manager is not None and self.manager.current == self.name:
-            self.open(notice=notice, draft=draft)
-        elif draft and not self.drafts.get(chat_id, "").strip():
-            self.drafts[chat_id] = draft
+            self.open(notice=notice)
 
     def failed_to_open(self, error: Exception):
+        photos = self.photo_step.photos
         self.empty()
+        self.photo_step.photos = photos  # kept, as the text is, for another try
         self.messages.add_widget(Text(str(error), color=DANGER))
         self.messages.add_widget(AppButton("Try again", self.open, kind="secondary"))
 
@@ -274,14 +279,17 @@ class ChatScreen(Screen):
 
     def update_send(self) -> None:
         """Send sends the text, the chosen photos or both: green once a photo is chosen, "Send photo" or "Send 2
-        photos" without words, "Sending…" (off) while photos are on their way."""
+        photos" without words, "Sending…" (off) while photos are on their way. Off too while a chosen photo is still
+        being prepared: it would be left out."""
         photos = len(self.photo_step.photos)
         sending = self.waiting and self.sending_photos
         label = "Sending…" if sending else send_label(photos, self.input.text)
         self.send_button.text = label
         self.send_button.paint("confirm" if photos or sending else "primary")
         self.send_button.width = dp(80 if label == "Send" else 132)
-        self.send_button.disabled = self.waiting or not self.loaded
+        self.send_button.disabled = self.waiting or not self.loaded or self.photo_step.preparing
+        if self.photo_question is not None:
+            self.photo_question.disabled = self.waiting or self.photo_step.preparing
 
     def chosen_wants(self) -> dict:
         return {want: bool(box.active) for want, box in self.want_boxes.items()}
@@ -333,36 +341,39 @@ class ChatScreen(Screen):
     def send(self) -> None:
         """The Send button: the typed text, the chosen photos, or both in one request."""
         text, photos = self.input.text.strip()[:MAX_MESSAGE], list(self.photo_step.photos)
-        if not (text or photos) or self.waiting or not self.loaded:
+        if not (text or photos) or self.waiting or not self.loaded or self.photo_step.preparing:
             return
         self.input.text = ""
+        self.photo_step.clear()
         if photos:
             self.post(lambda chat_id: _api().submit_photos(chat_id, photos, text),
                       "1 photo" if len(photos) == 1 else f"{len(photos)} photos",
-                      done=lambda: self.photo_step.sent(photos), draft=text, photos=photos)
+                      unsent=Draft(text, tuple(photos)))
         else:
-            self.post(lambda chat_id: _api().send(chat_id, text), text, draft=text)
+            self.post(lambda chat_id: _api().send(chat_id, text), text, unsent=Draft(text))
 
     def post(self, action: Callable[[str], dict], user_text: str, done: Callable[[], None] | None = None,
-             draft: str = "", photos: Sequence[bytes] = (), origin: AppButton | None = None) -> bool:
+             unsent: Draft = NOTHING, origin: AppButton | None = None) -> bool:
         """action(chat_id): the call, for the chat on the screen now (its id is taken here, not when the call runs).
         The question's buttons go away at once; the reply decides what comes next. One request at a time: False if
-        one is still running (or the chat is not loaded), and then nothing changes. draft, photos: what was typed or
-        chosen, given back if the server did not take it (words sent with photos are a message of their own, as the
-        server keeps them). origin: a button in a message that goes with the action."""
+        one is still running, the chat is not loaded or a photo is being prepared, and then nothing changes. unsent:
+        what was typed or chosen, given back if the server did not take it (words sent with photos are a message of
+        their own, as the server keeps them). origin: a button in a message that goes with the action."""
         if self.waiting or not self.loaded:
             return False
+        if self.photo_step.preparing:
+            message("Your photo is still being prepared. Please wait a moment, or cancel it.", "One moment")
+            return False
         sent = [self.bubble("user", user_text)]
-        if photos:
-            sent[0].add_widget(thumbnails(photos))
-            if draft:
-                sent.append(self.bubble("user", draft))
-        turn = Turn(self.chat_id, self.generation, self.phase, list(self.asked), sent, user_text, done, draft,
-                    list(photos))
+        if unsent.photos:
+            sent[0].add_widget(thumbnails(unsent.photos))
+            if unsent.text:
+                sent.append(self.bubble("user", unsent.text))
+        turn = Turn(self.chat_id, self.generation, self.phase, list(self.asked), sent, user_text, done, unsent)
         if origin is not None and origin.parent is not None:
             turn.origin = (origin, origin.parent, origin.parent.children.index(origin))
             origin.parent.remove_widget(origin)
-        self.hold(sending_photos=bool(photos))
+        self.hold(sending_photos=bool(unsent.photos))
         for bubble in sent:
             self.messages.add_widget(bubble)
         self.show_working(Working(turn.chat_id))
@@ -375,8 +386,6 @@ class ChatScreen(Screen):
     def hold(self, sending_photos: bool = False) -> None:
         """One request at a time: no buttons and no text box until its outcome is known."""
         self.waiting, self.sending_photos = True, sending_photos
-        if self.photo_question is not None:
-            self.photo_question.disabled = True
         self.buttons.clear_widgets()
         self.composer.disabled = True
         self.update_send()
@@ -407,8 +416,8 @@ class ChatScreen(Screen):
         if data.get("user_text"):  # what the photos were read as, above their thumbnails
             turn.sent[0].text.text, turn.sent[0].text.links = to_markup(data["user_text"])
         self.asked.append(plain(data.get("user_text") or turn.user_text))
-        if turn.photos and turn.draft:
-            self.asked.append(plain(turn.draft))
+        if turn.unsent.photos and turn.unsent.text:
+            self.asked.append(plain(turn.unsent.text))
         self.drop_photo_question()  # answered, or asked again below
         self.photo_offered = bool(data.get("photo_offered"))
         added = self.show_reply(data)
@@ -463,25 +472,25 @@ class ChatScreen(Screen):
                 self.refresh(turn.chat_id)  # now if it is on the screen, otherwise when it is opened again
             return
         if not shown:
-            self.refresh(turn.chat_id, notice=problem_text(error), draft=turn.draft)
+            self.refresh(turn.chat_id, notice=problem_text(error), unsent=turn.unsent)
             return
         self.waiting = False
-        self.give_back(turn.draft)
+        self.give_back(turn.unsent)
         if turn.origin is not None:
             button, message_, index = turn.origin
             message_.add_widget(button, index=index)
-        if self.photo_question is not None:
-            self.photo_question.disabled = False
-        if turn.photos:  # they stay chosen for another try
+        if turn.unsent.photos:  # they stay chosen for another try
             for bubble in turn.sent:
                 self.messages.remove_widget(bubble)
         self.show_phase(self.phase)
         self.messages.add_widget(self.bubble("assistant", problem_text(error), error=True))
         self.to_bottom()
 
-    def give_back(self, draft: str) -> None:
-        if draft and not self.input.text.strip():
-            self.input.text = draft  # sent again in a moment, not lost
+    def give_back(self, unsent: Draft) -> None:
+        """Not sent, not lost: in the text box and the photo panel again (shown with the step), to be sent by hand."""
+        if unsent.text and not self.input.text.strip():
+            self.input.text = unsent.text
+        self.photo_step.photos = [*unsent.photos, *self.photo_step.photos][:MAX_PHOTOS]
 
     # --- Deleting ---------------------------------------------------------------------------------------------------
     def delete(self):
