@@ -5,6 +5,8 @@ name: Release APK
 # the run's artifact). The build is the same as `make apk`, with the signing values from the secrets. The server side
 # (upload account, forced command, nginx): docs/banknote-app.md#android-app in the infrastructure repository.
 #
+# The tests, the code checks and the secret scan (checks.yml) run beside the build: nothing is published when one fails.
+#
 # The build cache (3.5 GB: SDK, NDK, compiled recipes) is optional: without it a release takes about 20 minutes. It is
 # written only by a run by hand on main: GitHub lets a tag read the caches of main but never those of another tag, so a
 # cache saved by a release would be of no use to the next one. Nothing is built just to fill it: GitHub removes a cache
@@ -22,6 +24,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -94,7 +99,7 @@ jobs:
   # directory on the server (rrsync, write-only), then switch the download to it at once (`activate`). The key can do
   # nothing else.
   publish:
-    needs: apk
+    needs: [checks, apk]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

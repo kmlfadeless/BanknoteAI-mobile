@@ -10,3 +10,6 @@ __pycache__/
 dist/
 keys/
 .env
+.venv-hooks/
+.ruff_cache/
+.mypy_cache/

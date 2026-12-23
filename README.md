@@ -81,6 +81,24 @@ on (otherwise at most an hour in the server's memory, to compare them with the r
 They are kept in memory while the app runs, never on the phone's storage. When the catalog's picture is shown instead
 of a credited Commons picture (or none loads), the credit line goes, as on the website.
 
+## Commands
+
+From PowerShell, Git Bash or a Linux shell; they need Docker, make and, on Windows, Git for Windows. `make` lists them.
+
+| Command | What it does |
+|---|---|
+| `make test` | The tests, offline |
+| `make review` | Every code quality and security check, without the tests; changes no file |
+| `make hooks` | Once per clone: the pre-commit hooks (needs uv); `make hooks-run` runs them on all files |
+| `make lock` | Updates `uv.lock` after a change in `pyproject.toml` |
+| `make renovate-check` | Validates the configuration of the dependency updates |
+| `make apk` | Builds the signed APK with the key from `.env`: `dist/banknoteai-<version>.apk` and its `.sha256` |
+| `make keystore` | Once: makes the upload key `keys/banknoteai.jks` and asks for its passwords |
+| `make github-secrets` | Sends the signing values from `.env` to the repository's GitHub secrets (needs `gh`) |
+
+What the checks are, which of them block, the workflows and the dependency updates:
+[docs/development.md](docs/development.md).
+
 ## Tests
 
 The tests run the logic, the website's calls against a fake server, and the real screens on a virtual display
@@ -105,14 +123,7 @@ from the page into the field on the sign-in screen.
 ## Building the APK
 
 `buildozer.spec` holds the Android settings (Buildozer and python-for-android, pinned). The build runs in Docker
-(`ci/build.Dockerfile`), the same locally and in GitHub Actions. Commands (from PowerShell or Git Bash; Git for Windows and Docker needed):
-
-| Command | What it does |
-|---|---|
-| `make keystore` | Once: makes the upload key `keys/banknoteai.jks` and asks for its passwords |
-| `make apk` | Builds the signed APK with the key from `.env`: `dist/banknoteai-<version>.apk` and its `.sha256` |
-| `make github-secrets` | Sends the signing values from `.env` to the repository's GitHub secrets (needs `gh`) |
-| `make test` | The tests |
+(`ci/build.Dockerfile`), the same locally and in GitHub Actions: `make apk` (see the commands above).
 
 `.env` (from `.env.example`), `keys/` and `dist/` stay out of git. Keep a copy of the keystore file and its
 passwords somewhere safe: Android installs an update only when it is signed with the same key.
@@ -126,7 +137,8 @@ for the tests, and a test compares the two. python-for-android keeps a package i
 version, so `ci/build-apk.sh` installs the packages anew when the list has changed since the last build in that cache.
 
 **A release:** raise `__version__` in `banknoteai/__init__.py`, then push the tag `v<version>`. The workflow
-`Release APK` checks that the tag is the version, builds and signs the APK, then publishes it at
+`Release APK` checks that the tag is the version, builds and signs the APK, runs the tests, the code checks and the secret
+scan beside it, and only if all succeeded publishes it at
 <https://banknote.lozhkin.dev/download/banknoteai.apk> (with `banknoteai.apk.sha256` and `version.txt`) and checks
 that the website serves exactly this file. Run by hand from the Actions tab, it only builds (the APK is the run's
 artifact, kept for 7 days). A release takes about 20 minutes, less with a build cache. Only a run by hand on `main`
