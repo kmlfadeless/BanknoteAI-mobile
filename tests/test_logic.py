@@ -188,7 +188,7 @@ def test_a_200_megapixel_jpeg_is_decoded_small(monkeypatch):
     limit = Image.MAX_IMAGE_PIXELS
     ready = Image.open(io.BytesIO(photos.prepare(out.getvalue())))
     assert ready.size == (2048, 1536) and decoded[0] == (4080, 3060)
-    assert Image.MAX_IMAGE_PIXELS == limit  # Pillow's own protection stays as it was
+    assert limit == Image.MAX_IMAGE_PIXELS  # Pillow's own protection stays as it was
 
 
 @pytest.mark.parametrize("fmt, save", [("JPEG", {}), ("JPEG", {"progressive": True}), ("PNG", {}), ("WEBP", {})])
@@ -197,7 +197,7 @@ def test_a_photo_over_the_limit_is_refused_in_plain_words_before_it_is_decoded(m
     monkeypatch.setattr(photos, "MAX_WEBP_PIXELS", 999)
     monkeypatch.setattr(photos, "MAX_JPEG_PIXELS", 999 if not save else 10 ** 6)
     monkeypatch.setattr(photos, "_shrunk_upright", lambda _image: pytest.fail("decoded"))
-    with pytest.raises(photos.PhotoProblem, match="^This photo is too large to open"):
+    with pytest.raises(photos.PhotoProblem, match=r"^This photo is too large to open"):
         photos.prepare(_four_colours((100, 100), fmt, **save))
 
 
@@ -208,7 +208,7 @@ def test_where_pillow_has_no_webp_as_in_the_apk_the_message_does_not_offer_it(mo
     assert photos.prepare(webp) and "WebP" in photos.wrong_format()
     monkeypatch.setattr(WebPImagePlugin, "SUPPORTED", False)
     monkeypatch.setattr(features, "check", lambda name: name != "webp")
-    with pytest.raises(photos.PhotoProblem, match="^Please choose JPEG or PNG photos.$"):
+    with pytest.raises(photos.PhotoProblem, match=r"^Please choose JPEG or PNG photos.$"):
         photos.prepare(webp)
 
 

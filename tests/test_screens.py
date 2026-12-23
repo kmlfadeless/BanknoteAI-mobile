@@ -1,149 +1,13 @@
 """The real screens with a fake server: every page opens, a chat shows its messages, lists and buttons, and the
 buttons send the right calls. Needs a display (xvfb in Docker or CI); skipped without Kivy."""
 
-import os
-
 import pytest
 
-os.environ.setdefault("KIVY_NO_ARGS", "1")
-os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
-kivy = pytest.importorskip("kivy")
+pytest.importorskip("kivy")
 
-from banknoteai.api import ApiError  # noqa: E402
-from banknoteai.ui.widgets import run as real_run  # noqa: E402  (the fixture replaces it with a synchronous one)
-
-PICKER = {
-    "intro": "I found **2** banknotes:", "footer": "Is one of them yours?", "revision": 3, "mine_buttons": True,
-    "more_search": True,
-    "items": [
-        {"number": 1, "title": "10 Dollars", "country": "Demo Republic", "years": "1990", "ids": "P#12",
-         "numista_id": "N#100", "url": "https://en.numista.com/100", "images": ["https://img.example/1.jpg"],
-         "links": ["https://img.example/1"], "museum": [{"source": "Smithsonian", "url": "https://si.example/1"}]},
-        {"number": 2, "title": "20 Dollars", "numista_id": "", "source": "Source: our AI's suggestion",
-         "status": "AI suggestion, not verified in the catalog", "images": [], "checkable": True},
-    ],
-}
-VIEW = {
-    "id": "c1", "title": "Demo dollars", "phase": "results", "kind": "banknote", "found_count": 2, "mine": [],
-    "photo_offered": False, "photos": True, "store_photos": False,
-    "messages": [
-        {"role": "user", "text": "Banknote"},
-        {"role": "user", "text": "Red note", "photos": ["/api/chat/c1/photos/p1"]},
-        {"role": "assistant", "text": "Old card", "card": {"cards": [
-            {"number": 1, "title": "Old", "images": [], "rows": [["Country", "Demo"]], "more": [["Year", "1990"]],
-             "numista_id": "N#1", "url": "https://en.numista.com/1"}], "footer": "Done."}},
-        {"role": "assistant", "text": "", "picker": PICKER},
-    ],
-}
-
-
-class FakeApi:
-    def __init__(self):
-        self.calls = []
-        self.view = dict(VIEW)
-        self.zone = "Europe/Berlin"  # the server's timezone setting
-        self.replies = {}  # name: a function of the call's arguments, for answers that depend on them (pages)
-
-    @staticmethod
-    def login_url(challenge):
-        return f"https://example.test/app/login?challenge={challenge}"
-
-    def __getattr__(self, name):
-        def call(*args, **kwargs):
-            self.calls.append((name, args, kwargs))
-            if name == "set_timezone":
-                self.zone = args[0]
-            if name in self.replies:
-                return self.replies[name](*args, **kwargs)
-            return self.answers(name)
-        return call
-
-    def answers(self, name):
-        return {
-            "chats": {"chats": [{"id": "c1", "title": "Demo dollars", "updated_at": "2026-12-19T21:00:00+00:00",
-                                 "found_count": 2}], "next": None},
-            "new_chat": "c2",
-            "chat": self.view,
-            "found": {"page": 1, "pages": 1, "per_page": 20, "total": 2, "entries": [
-                      {"chat_id": "c1", "kind": "banknote", "title": "Demo dollars", "chat_deleted": False,
-                       "items": [{"numista_id": "N#100", "item_id": "i1", "url": "https://en.numista.com/100",
-                                  "title": "10 Dollars", "years": "1990", "pictures": [
-                                      {"image": "https://img.example/c.jpg", "page": "https://commons.example/c",
-                                       "author": "Ann", "licence": "CC BY", "source_name": "Wikimedia Commons"}],
-                                  "open_sources": [{"source": "Europeana", "url": "https://eu.example/1"}]},
-                                 {"numista_id": "", "item_id": "i2", "title": None}], "total_items": 2}]},
-            "photos": {"page": 1, "pages": 1, "per_page": 20, "total": 1, "photos": [
-                {"id": "p1", "chat_id": "c1", "chat_title": "Demo dollars", "url": "/api/chat/c1/photos/p1",
-                 "thumb_url": "/api/chat/c1/photos/p1/thumb", "created_at": "2026-12-19T21:00:00+00:00"}]},
-            "settings": {"models": {"choices": [{"id": "m1", "label": "Model one"}, {"id": "m2", "label": "Two"}],
-                                    "chosen": "m1", "default": "m1"}, "store_photos": True, "photos": True,
-                         "has_photos": True, "timezone": self.zone},
-            "set_timezone": self.zone,
-            "google_nonce": "nonce-1",
-            "google_sign_in": {"name": "Ann", "email": "ann@example.org"},
-            "details": {"more": [["Country", "Demo Republic"]], "figures_label": "Printing figures",
-                        "figures": None, "about": "A red note."},
-            "figures": {"figures": "1,000,000"},
-            "pictures": {"revision": 3, "items": {"1": {"images": ["https://commons.example/1.jpg"],
-                                                        "links": ["https://commons.example/1"],
-                                                        "credits": [{"author": "Ann", "licence": "CC0",
-                                                                     "page": "https://commons.example/1"}]}}},
-            "progress": {"running": True, "steps": ["Reading", "Searching"]},
-            "image": b"not a picture",
-        }.get(name, {"messages": [{"role": "assistant", "text": "OK"}], "phase": "describe", "kind": "banknote",
-                     "found_count": 1, "mine": [1], "more_search": False, "photo_offered": True,
-                     "chat_title": "New title", "usage": {"message": {"model_calls": 1}}})
-
-
-@pytest.fixture
-def app(monkeypatch, tmp_path):
-    from kivy.app import App
-    from kivy.base import EventLoop
-
-    from banknoteai.ui import app as app_module, chat_screen, pages, widgets
-
-    def run_now(work, done=None, failed=None):
-        try:
-            result = work()
-        except Exception as error:
-            widgets._failed(error, failed)
-            return
-        if done is not None:
-            done(result)
-    for module in (widgets, pages, chat_screen):
-        monkeypatch.setattr(module, "run", run_now)
-    monkeypatch.setattr(app_module.BanknoteApp, "user_data_dir", str(tmp_path))
-    opened = []
-    monkeypatch.setattr("banknoteai.android_bridge.open_url", opened.append)
-    EventLoop.ensure_window()
-    application = app_module.BanknoteApp()
-    App._running_app = application
-    application.root = application.build()
-    application.api = FakeApi()
-    application.opened = opened
-    yield application
-    App._running_app = None
-
-
-def buttons(widget, text=None):
-    from kivy.uix.button import Button
-
-    found = [w for w in widget.walk() if isinstance(w, Button)]
-    return [b for b in found if text is None or getattr(b, "label", b.text).startswith(text)]
-
-
-def press(widget, text):
-    matching = buttons(widget, text)
-    assert matching, f"no button {text!r} in {[getattr(b, 'label', b.text) for b in buttons(widget)]}"
-    matching[0].dispatch("on_release")
-
-
-def texts(widget):
-    from kivy.uix.label import Label
-    from kivy.uix.button import Button
-
-    return " ".join(w.text for w in widget.walk() if isinstance(w, Label) and not isinstance(w, Button))
-
+from banknoteai.api import ApiError
+from banknoteai.ui.background import run as real_run  # the fixture replaces it with a synchronous one
+from tests.screens import PICKER, VIEW, a_photo, buttons, press, texts
 
 def test_every_page_opens(app):
     for name in ("signin", "chats", "found", "photos", "settings"):
@@ -209,17 +73,17 @@ def test_the_photo_step_sends_prepared_photos(app):
     assert screen.input.disabled and buttons(screen, "Choose photos") and screen.send_button.disabled
     photo = io.BytesIO()
     Image.new("RGB", (4000, 3000)).save(photo, "JPEG")
-    screen.received_photos([photo.getvalue()], None)
+    screen.photo_step.received([photo.getvalue()], None)
     from kivy.clock import Clock
     Clock.tick()
-    assert len(screen.photos) == 1 and not screen.send_button.disabled
-    screen.received_photos([b"not a photo"], None)
+    assert len(screen.photo_step.photos) == 1 and not screen.send_button.disabled
+    screen.photo_step.received([b"not a photo"], None)
     Clock.tick()
     assert "Please choose JPEG, PNG or WebP photos." in texts(screen)
     press(screen, "Send photo")
-    name, (chat_id, sent), _ = [c for c in app.api.calls if c[0] == "submit_photos"][0]
+    _name, (chat_id, sent), _ = next(c for c in app.api.calls if c[0] == "submit_photos")
     assert chat_id == "c1" and len(sent) == 1 and Image.open(io.BytesIO(sent[0])).size == (2048, 1536)
-    assert screen.photos == []
+    assert screen.photo_step.photos == []
 
 
 def test_a_failed_answer_is_shown_and_the_buttons_come_back(app):
@@ -268,7 +132,7 @@ def test_sign_in_opens_the_browser_with_the_challenge_and_keeps_the_verifier(app
     assert verifier and app.opened[-1] == app.api.login_url(challenge_of(verifier))
 
 
-# --- Icons, cards and the timezone -----------------------------------------------------------------------------------
+# --- Icons, cards and the timezone ----------------------------------------------------------------------------------
 def test_the_menu_and_the_card_actions_are_icons_with_their_names(app):
     from banknoteai.ui.widgets import ICONS, IconButton
 
@@ -286,7 +150,7 @@ def test_the_menu_and_the_card_actions_are_icons_with_their_names(app):
 
 
 def test_each_chat_card_has_its_own_delete_button_inside_it(app):
-    from banknoteai.ui.pages import Tappable
+    from banknoteai.ui.chats import Tappable
 
     app.go("chats")
     screen = app.screens.get_screen("chats")
@@ -327,7 +191,7 @@ def test_the_timezone_is_chosen_in_settings_and_saved_on_the_server(app):
     assert ("set_timezone", ("Asia/Tokyo",), {}) in app.api.calls and app.storage.timezone == "Asia/Tokyo"
 
 
-# --- One-tap sign-in with the phone's Google accounts ------------------------------------------------------------------
+# --- One-tap sign-in with the phone's Google accounts ---------------------------------------------------------------
 @pytest.fixture
 def phone(app, monkeypatch):
     """The account sheet as on a phone with Google Play services: answer is what the customer does there."""
@@ -372,15 +236,15 @@ def test_a_closed_account_sheet_stays_and_a_missing_one_falls_back_to_the_tab(ap
     from kivy.core.window import Window
     from kivy.uix.modalview import ModalView
 
-    view = [w for w in Window.children if isinstance(w, ModalView)][0]
+    view = next(w for w in Window.children if isinstance(w, ModalView))
     assert "28444" in texts(view) and "Developer console" in texts(view) and not app.opened
     press(view, "Sign in in a browser tab")
     assert app.opened and "/app/login?challenge=" in app.opened[-1] and app.storage.verifier
 
 
 def test_a_result_without_a_picture_shows_one_no_image_never_the_customers_photo(app):
-    from banknoteai.ui.chat_screen import ItemCard, pictures_row
-    from banknoteai.ui.widgets import Picture
+    from banknoteai.ui.results import ItemCard, pictures_row
+    from banknoteai.ui.pictures import Picture
 
     app.go("chat", chat_id="c1")  # every download fails here ("not a picture"); a saved photo is before the list
     cards = [w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)]
@@ -393,37 +257,7 @@ def test_a_result_without_a_picture_shows_one_no_image_never_the_customers_photo
     assert isinstance(only, Picture) and not only.sources
 
 
-# --- Slow answers: a reply must reach only the chat, the opening and the account it was asked for ---------------------
-@pytest.fixture
-def later(app, monkeypatch):
-    """The calls are made at once, but their answers come only when the test delivers them, in any order (a slow
-    network). deliver(name, *args) hands over the first held answer of that call."""
-    from banknoteai.ui import chat_screen, pages, widgets
-
-    held = []
-
-    def run_later(work, done=None, failed=None):
-        before = len(app.api.calls)
-        try:
-            result, error = work(), None
-        except Exception as problem:
-            result, error = None, problem
-        call = app.api.calls[before][:2] if len(app.api.calls) > before else (None, ())
-        held.append((call, result, error, done, failed))
-
-    def deliver(name, *args):
-        entry = next(e for e in held if e[0][0] == name and e[0][1][:len(args)] == args)
-        held.remove(entry)
-        _call, result, error, done, failed = entry
-        if error is not None:
-            widgets._failed(error, failed)
-        elif done is not None:
-            done(result)
-    for module in (widgets, pages, chat_screen):
-        monkeypatch.setattr(module, "run", run_later)
-    return deliver
-
-
+# --- Slow answers: a reply must reach only the chat, the opening and the account it was asked for -------------------
 def test_a_slow_answer_for_one_chat_never_shows_in_another(app, later):
     screen = app.screens.get_screen("chat")
     app.go("chat", chat_id="a")  # chat A: its list (and its pictures) answer late
@@ -437,7 +271,7 @@ def test_a_slow_answer_for_one_chat_never_shows_in_another(app, later):
 
 
 def test_a_reply_after_the_chat_was_left_is_not_drawn_and_reopening_waits_for_it(app, later):
-    from banknoteai.ui.chat_screen import Working
+    from banknoteai.ui.working import Working
 
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="describe", messages=[])
@@ -476,13 +310,13 @@ def test_photos_taken_for_one_chat_are_not_offered_in_another(app):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="await_photos", messages=[])
     app.go("chat", chat_id="a")
-    hand_back = screen.photos_for_now()  # the camera is open for chat A
+    hand_back = screen.photo_step.receiver()  # the camera is open for chat A
     app.go("chat", chat_id="b")
     photo = io.BytesIO()
     Image.new("RGB", (40, 30)).save(photo, "JPEG")
     hand_back([photo.getvalue()], None)
     Clock.tick()
-    assert screen.chat_id == "b" and screen.photos == []
+    assert screen.chat_id == "b" and screen.photo_step.photos == []
 
 
 def test_a_button_of_a_replaced_list_loads_the_chat_again_with_the_servers_reason(app):
@@ -537,16 +371,16 @@ def test_an_old_accounts_late_answer_never_reaches_the_next_one(app):
 def test_signing_out_forgets_the_account_at_once(app):
     from kivy.clock import Clock
 
-    from banknoteai.ui import widgets
+    from banknoteai.ui import pictures
 
     app.storage.set("tok")
     app.go("chat", chat_id="c1")
     app.screens.get_screen("chat").input.text = "half typed"
-    widgets._cache["/api/chat/c1/photos/p1"] = b"the customer's photo"
+    pictures._cache["/api/chat/c1/photos/p1"] = b"the customer's photo"
     app.go("settings")
     press(app.screens.get_screen("settings"), "Sign out")
     Clock.tick()
-    assert app.screens.current == "signin" and app.storage.get() is None and not widgets._cache
+    assert app.screens.current == "signin" and app.storage.get() is None and not pictures._cache
     assert "Please sign in again" not in texts(app.screens.get_screen("signin"))  # signed out on purpose
     assert ("sign_out", ("tok",), {}) in app.api.calls  # the server ends the token too
     chat = app.screens.get_screen("chat")
@@ -575,7 +409,7 @@ def test_please_sign_in_again_only_when_the_server_refuses_the_sign_in(app):
     from kivy.uix.modalview import ModalView
 
     from banknoteai.api import SignedOut
-    from banknoteai.ui import widgets
+    from banknoteai.ui import background
     from banknoteai.ui.app import EXPIRED
 
     signin = app.screens.get_screen("signin")
@@ -592,7 +426,7 @@ def test_please_sign_in_again_only_when_the_server_refuses_the_sign_in(app):
     app.go("settings")
 
     def remove_account():  # the server ends the sign-in; another call is refused before the answer comes
-        widgets._failed(SignedOut("Please sign in again.", 401, by_server=True), None)
+        background.report(SignedOut("Please sign in again.", 401, by_server=True), None)
     app.api.remove_account = remove_account
     press(app.screens.get_screen("settings"), "Remove my account")
     press(next(w for w in Window.children if isinstance(w, ModalView)), "Remove my account")
@@ -601,7 +435,7 @@ def test_please_sign_in_again_only_when_the_server_refuses_the_sign_in(app):
 
 
 def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
-    from banknoteai.ui.chat_screen import ItemCard
+    from banknoteai.ui.results import ItemCard
 
     app.go("chat", chat_id="c1")
     card = next(w for w in app.screens.get_screen("chat").walk() if isinstance(w, ItemCard)
@@ -617,7 +451,7 @@ def test_a_catalog_record_opens_with_a_button_and_its_source_stays_as_text(app):
 
 
 def test_the_only_result_offers_not_this_one_without_confirm_match_and_the_card_then_says_not_yours(app):
-    from banknoteai.ui.chat_screen import ItemCard
+    from banknoteai.ui.results import ItemCard
 
     one = {**PICKER, "mine_buttons": False, "not_mine_button": True,
            "not_mine_label": "Not this one",
@@ -639,7 +473,7 @@ def test_the_only_result_offers_not_this_one_without_confirm_match_and_the_card_
 
 
 def test_a_chat_loaded_again_shows_the_rejected_only_result_as_not_yours(app):
-    from banknoteai.ui.chat_screen import ItemCard
+    from banknoteai.ui.results import ItemCard
 
     one = {**PICKER, "mine_buttons": False, "not_mine_button": True, "items": PICKER["items"][:1]}
     app.api.view = {**VIEW, "not_mine": [1],
@@ -664,7 +498,7 @@ def test_the_start_choices_go_with_banknote_or_coin(app):
 
 
 def test_what_the_assistant_wrote_and_found_is_shown_and_more_details_stay_closed(app):
-    from banknoteai.ui.chat_screen import Details, ItemCard
+    from banknoteai.ui.results import Details, ItemCard
 
     picker = {**PICKER, "items": [{**PICKER["items"][0], "buyable": True, "history_available": True},
                                   PICKER["items"][1]]}
@@ -746,7 +580,7 @@ def test_where_to_buy_answers_with_a_new_message_and_the_card_stays_as_it_was(ap
 
 
 def test_a_newer_search_marks_the_older_offers_message(app):
-    from banknoteai.ui.chat_screen import offers_column
+    from banknoteai.ui.results import offers_column
 
     assert "replaced these offers" in texts(offers_column({"number": 1, "replaced": True}, in_message=True))
 
@@ -765,7 +599,7 @@ def test_the_profile_country_is_a_setting(app):
     assert ("set_country", ("AT",), {}) in app.api.calls
 
 
-# --- The chat list in pages of 10, Found and My photos in pages of 20 -------------------------------------------------
+# --- The chat list in pages of 10, Found and My photos in pages of 20 -----------------------------------------------
 def chat_rows(numbers):
     return [{"id": f"c{n}", "title": f"Chat {n}", "updated_at": "2026-12-19T21:00:00+00:00", "found_count": 0}
             for n in numbers]
@@ -781,7 +615,7 @@ def chat_pages(limit=None, before=None):
 
 
 def chat_cards(screen):
-    from banknoteai.ui.pages import Tappable
+    from banknoteai.ui.chats import Tappable
 
     return [w for w in screen.walk() if isinstance(w, Tappable)]
 
@@ -804,13 +638,13 @@ def test_the_chat_list_shows_ten_then_adds_the_next_ones_without_doubles(app):
 
 
 def test_scrolling_near_the_end_asks_for_the_next_page_once(app, later, monkeypatch):
-    from banknoteai.ui import pages
+    from banknoteai.ui import chats
 
     app.api.replies["chats"] = chat_pages
     app.go("chats")
     later("chats")
     screen = app.screens.get_screen("chats")
-    monkeypatch.setattr(pages, "near_end", lambda *_args: True)
+    monkeypatch.setattr(chats, "near_end", lambda *_args: True)
     screen.scrolled()
     screen.scrolled()  # still scrolling while the page is on its way
     screen.load_more()
@@ -899,7 +733,7 @@ def test_found_pages_go_back_and_forth_and_ask_only_for_the_page_shown(app):
 
 
 def test_my_photos_come_in_pages_with_their_small_copies(app):
-    from banknoteai.ui.widgets import Picture
+    from banknoteai.ui.pictures import Picture
 
     def photos(page=None):
         page = min(page, 2)
@@ -922,17 +756,7 @@ def test_my_photos_come_in_pages_with_their_small_copies(app):
     assert not [c for c in app.api.calls if c[0] == "image" and "/thumb" not in c[1][0]]  # never the full photo
 
 
-# --- Send is the one button that sends the photos ---------------------------------------------------------------------
-def a_photo():
-    import io
-
-    from PIL import Image
-
-    data = io.BytesIO()
-    Image.new("RGB", (40, 30)).save(data, "JPEG")
-    return data.getvalue()
-
-
+# --- Send is the one button that sends the photos -------------------------------------------------------------------
 def test_send_turns_into_send_photo_in_the_upload_step(app):
     from kivy.clock import Clock
 
@@ -945,18 +769,18 @@ def test_send_turns_into_send_photo_in_the_upload_step(app):
     assert send.disabled and send.text == "Send photo" and screen.input.disabled
     assert not buttons(screen, "Search") and buttons(screen, "Describe instead")
     assert "Ctrl" not in screen.input.hint_text
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     Clock.tick()
     assert not send.disabled and send.text == "Send photo"
     assert list(send.fill) == list(AppButton.COLOURS["confirm"][0])  # the green of the confirm buttons
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     Clock.tick()
     assert send.text == "Send 2 photos" and not send.disabled
-    screen.remove_photo(0)
+    screen.photo_step.remove(0)
     assert send.text == "Send photo" and not send.disabled
-    screen.remove_photo(0)
+    screen.photo_step.remove(0)
     assert send.disabled and send.text == "Send photo"
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     Clock.tick()
     while_sent = []
     answer = app.api.answers("submit_photos")
@@ -989,14 +813,14 @@ def test_a_later_question_for_another_photo_uses_send_photo_too(app):
     assert ("send", ("c1", "a red note"), {}) in app.api.calls
     assert screen.send_button.text == "Send photo" and screen.send_button.disabled
     assert buttons(screen, "Continue without another photo") and buttons(screen, "Describe instead")
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     Clock.tick()
     screen.send_button.dispatch("on_release")
     name, (chat_id, sent), _ = app.api.calls[-1]
     assert name == "submit_photos" and chat_id == "c1" and len(sent) == 1
 
 
-# --- A saved photo full size; Back to the page a chat was opened from -------------------------------------------------
+# --- A saved photo full size; Back to the page a chat was opened from -----------------------------------------------
 def a_png():
     import io
 
@@ -1010,8 +834,8 @@ def a_png():
 def test_a_saved_photo_opens_full_size_in_the_app_only_when_tapped(app):
     from kivy.core.window import Window
 
-    from banknoteai.ui import widgets
-    from banknoteai.ui.widgets import Picture, PhotoViewer
+    from banknoteai.ui import pictures
+    from banknoteai.ui.pictures import PhotoViewer, Picture
 
     full = "/api/chat/c1/photos/p1"
     app.api.replies["image"] = lambda url: a_png() if url == full else b"not a picture"
@@ -1024,15 +848,15 @@ def test_a_saved_photo_opens_full_size_in_the_app_only_when_tapped(app):
     assert viewer is not None and viewer in Window.children
     assert app.api.calls[-1] == ("image", (full,), {})  # with the token, through the app's own call
     assert viewer.zoom.image.texture is not None and not app.opened  # shown here, never in a browser
-    assert full not in widgets._cache  # not kept once the viewer closes
+    assert full not in pictures._cache  # not kept once the viewer closes
     assert Window.dispatch("on_keyboard", 27, 0, "", []) is True  # Android's Back closes the photo first
     assert PhotoViewer.current is None and viewer.zoom.image.texture is None
     assert app.screens.current == "photos"
 
 
 def test_a_photo_in_a_chat_opens_full_size_too(app):
-    from banknoteai.ui.chat_screen import own_photos_row
-    from banknoteai.ui.widgets import PhotoViewer
+    from banknoteai.ui.results import own_photos_row
+    from banknoteai.ui.pictures import PhotoViewer
 
     row = own_photos_row(["/api/chat/c1/photos/p1"])
     [picture] = row.children
@@ -1043,7 +867,7 @@ def test_a_photo_in_a_chat_opens_full_size_too(app):
 
 
 def test_a_removed_photo_or_a_failed_download_is_said_in_the_viewer(app):
-    from banknoteai.ui.widgets import PhotoViewer, open_photo
+    from banknoteai.ui.pictures import PhotoViewer, open_photo
 
     app.api.replies["image"] = lambda url: (_ for _ in ()).throw(ApiError("Not found", 404))
     open_photo("/api/chat/c1/photos/gone")
@@ -1064,7 +888,7 @@ def test_a_closed_viewer_or_another_account_never_gets_the_late_photo(app, later
     from kivy.clock import Clock
 
     from banknoteai.api import SignedOut
-    from banknoteai.ui.widgets import PhotoViewer, open_photo
+    from banknoteai.ui.pictures import PhotoViewer, open_photo
 
     app.api.replies["image"] = lambda url: a_png()
     open_photo("/api/chat/c1/photos/p1")
@@ -1152,9 +976,9 @@ def test_back_to_my_photos_keeps_its_page_and_another_account_starts_on_page_one
     assert app.screens.current == "chats"
 
 
-# --- Differences from the website found in the final check -----------------------------------------------------------
+# --- Differences from the website found in the final check ----------------------------------------------------------
 def test_a_credit_goes_when_the_catalogs_picture_replaces_the_credited_one(app):
-    from banknoteai.ui.chat_screen import ItemCard
+    from banknoteai.ui.results import ItemCard
 
     item = dict(PICKER["items"][0], images=["https://commons.example/1.jpg"], links=["https://commons.example/1"],
                 fallbacks=["https://img.example/credited-1.jpg"], credits=[{"author": "Ann", "licence": "CC0",
@@ -1179,7 +1003,7 @@ def test_a_credit_goes_when_the_catalogs_picture_replaces_the_credited_one(app):
 
 
 def test_an_older_lists_opened_details_lose_their_printing_figures_button(app):
-    from banknoteai.ui.chat_screen import Details, ItemCard
+    from banknoteai.ui.results import Details, ItemCard
 
     app.api.replies["details"] = lambda *a: {"more": [["Country", "Demo Republic"]], "figures": None}
     app.go("chat", chat_id="c1")

@@ -68,6 +68,14 @@ def turn_outcome(view: dict, asked: list[str], phase: str | None, text: str = ""
     return "taken" if messages and messages[-1].get("role") == "user" else "answered"
 
 
+def price_text(usage: dict) -> str:
+    """"about": estimated, not reported by the provider for every call."""
+    if usage.get("cost_usd") is None:
+        return "price unknown"
+    exact = usage.get("cost_source") == "provider" and usage.get("cost_complete")
+    return f"{'' if exact else 'about '}${usage['cost_usd']:.4f}"
+
+
 def usage_line(usage: dict | None) -> str:
     """What a reply cost: model calls, tokens, price ("about" for an estimate), catalog requests."""
     if not usage:
@@ -79,11 +87,8 @@ def usage_line(usage: dict | None) -> str:
     tokens = (usage.get("tokens_in") or 0) + (usage.get("tokens_out") or 0)
     if tokens:
         parts.append(f"{tokens:,} tokens")
-    if usage.get("cost_usd") is not None:
-        exact = usage.get("cost_source") == "provider" and usage.get("cost_complete")
-        parts.append(f"{'' if exact else 'about '}${usage['cost_usd']:.4f}")
-    elif calls:
-        parts.append("price unknown")
+    if usage.get("cost_usd") is not None or calls:
+        parts.append(price_text(usage))
     requests = usage.get("catalog_requests") or 0
     if requests:
         parts.append(f"{requests} catalog request{'s' if requests > 1 else ''}")

@@ -206,7 +206,7 @@ def test_lists_ask_for_one_page_with_their_query_parameters():
                     ("/api/found", {"page": 2}), ("/api/photos", {"page": 1}), ("/api/found", None)]
 
 
-# --- Time limits, and what a failure says about the request --------------------------------------------------------------
+# --- Time limits, and what a failure says about the request ---------------------------------------------------------
 def test_connecting_has_its_own_short_limit():
     from banknoteai import api as module
 

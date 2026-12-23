@@ -1,7 +1,7 @@
 """What only Android does: opening links in a tab inside the app, receiving the sign-in link
 (banknoteai://signed-in), taking a photo with the phone's camera app and choosing photos from the gallery. On a
 computer (development) links open in the default browser, and photos are chosen from files
-(ChatScreen.choose_photos in banknoteai/ui/chat_screen.py).
+(choose_files in banknoteai/ui/photo_step.py).
 
 Photos: the camera app writes into a new MediaStore entry this app creates (no storage permission from Android 10 on,
 no camera permission: the camera app takes the picture). The app copies it into its own cache, reads it and deletes
@@ -16,6 +16,7 @@ photo chosen from the gallery.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -96,7 +97,7 @@ def system_bar_insets() -> tuple[int, int]:
 
 
 # --- Google's account sheet (Credential Manager) ------------------------------------------------------------------
-GOOGLE_ID_TOKEN_TYPE = "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"
+GOOGLE_ID_TOKEN_TYPE = "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"  # noqa: S105
 _callbacks: list = []  # pyjnius callbacks must stay referenced until Android calls them
 
 
@@ -184,7 +185,7 @@ if ANDROID:  # pragma: no cover - phone only
             done(None, "unavailable", f"opening: {type(error).__name__}: {error}"[:300])
 
 
-# --- The sign-in link ------------------------------------------------------------------------------------------------
+# --- The sign-in link -----------------------------------------------------------------------------------------------
 def start(on_link: Callable[[str], None]) -> str | None:
     """Listens for the sign-in link (on_link gets every banknoteai:// link received later) and for the camera and
     gallery results; returns the link the app was started with."""
@@ -208,7 +209,7 @@ def start(on_link: Callable[[str], None]) -> str | None:
     return data.toString()
 
 
-# --- Photos ----------------------------------------------------------------------------------------------------------
+# --- Photos ---------------------------------------------------------------------------------------------------------
 def take_photo(done: Callable[[list[bytes], str | None], None]) -> None:
     """Opens the camera app; done(photos, problem) is called on a background thread."""
     if not ANDROID:
@@ -332,7 +333,7 @@ def _read(uri) -> bytes:  # pragma: no cover - phone only
             os.remove(path)
 
 
-# --- Leftovers of a camera photo after Android closed the app ------------------------------------------------------------
+# --- Leftovers of a camera photo after Android closed the app -------------------------------------------------------
 # Plain Python (the tests check it on a computer); the phone gives the private folders and the MediaStore deletion.
 CAMERA_RECORD = "camera-entries.json"  # in the app's private files: the entries made for the camera, not yet deleted
 _record = threading.Lock()  # the record is changed by the screen's thread and by the one that reads a photo
@@ -363,7 +364,7 @@ def _write_camera_entries(directory: str, entries: list[dict]) -> None:
 def remember_camera_entry(directory: str, uri: str, name: str) -> None:
     """Before the camera opens: the entry made for it, so it can still be deleted if the app is closed meanwhile."""
     with _record:
-        _write_camera_entries(directory, camera_entries(directory) + [{"uri": uri, "name": name}])
+        _write_camera_entries(directory, [*camera_entries(directory), {"uri": uri, "name": name}])
 
 
 def forget_camera_entry(directory: str, uri: str) -> None:
@@ -388,10 +389,8 @@ def clean_leftovers(directory: str, cache: str, delete_entry: Callable[[str, str
         names = []
     for name in names:
         if TEMPORARY.fullmatch(name):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(os.path.join(cache, name))
-            except OSError:
-                pass
 
 
 def _private_dir() -> str:  # pragma: no cover - phone only

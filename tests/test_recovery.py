@@ -1,14 +1,14 @@
-"""Lost answers, late answers and unfinished steps on the real screens (the fixtures and the fake server are those of
-test_screens.py): the app must end up where the server is, and never send anything twice."""
+"""Lost answers, late answers and unfinished steps on the real screens: the app must end up where the server is, and
+never send anything twice."""
 
 import pytest
 
 pytest.importorskip("kivy")
 
-from banknoteai.api import NO_CONNECTION, ApiError  # noqa: E402
-from tests.test_screens import (VIEW, a_photo, app, buttons, later, press, texts)  # noqa: E402, F401
+from banknoteai.api import NO_CONNECTION, ApiError
+from tests.screens import VIEW, a_photo, buttons, press, texts
 
-LOST = dict(message=NO_CONNECTION, unsure=True)
+LOST = {"message": NO_CONNECTION, "unsure": True}
 GREETING = {"role": "assistant", "text": "Hello"}
 
 
@@ -16,11 +16,11 @@ class Server:
     """A chat on the server. It carries an action out even when its answer is lost on the way (lose)."""
 
     def __init__(self, app, phase, monkeypatch):
-        from banknoteai.ui import chat_screen
+        from banknoteai.ui import recovery
 
         self.app, self.phase, self.messages = app, phase, [GREETING]
         self.lose, self.arrives, self.running, self.offline, self.sent = False, True, 0, False, []
-        monkeypatch.setattr(chat_screen, "LOOK_EVERY", 0)
+        monkeypatch.setattr(recovery, "LOOK_EVERY", 0)
         app.api.replies |= {
             "chat": self.view, "progress": self.progress,
             "send": lambda _c, text: self.turn(text, "describe"),
@@ -60,7 +60,7 @@ def ticks(count=1):
 
 
 @pytest.fixture
-def chat(app, monkeypatch):  # noqa: F811
+def chat(app, monkeypatch):
     def opened(phase):
         server = Server(app, phase, monkeypatch)
         app.go("chat", chat_id="c1")
@@ -74,7 +74,7 @@ def write(screen, text):
     screen.send_button.dispatch("on_release")
 
 
-# --- A1: the answer was lost -------------------------------------------------------------------------------------------
+# --- A1: the answer was lost ----------------------------------------------------------------------------------------
 def test_a_button_whose_answer_was_lost_leads_to_the_next_step(chat):
     screen, server = chat("choose_kind")
     server.lose = True
@@ -143,18 +143,18 @@ def test_a_text_without_an_answer_is_said_and_not_put_back(chat):
 @pytest.mark.parametrize("arrives, kept", [(True, 0), (False, 1)])
 def test_photos_stay_chosen_only_while_the_server_waits_for_them(chat, arrives, kept):
     screen, server = chat("await_photos")
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     ticks()
     server.lose, server.arrives = True, arrives
     press(screen, "Send photo")
     ticks(4)
-    assert len(screen.photos) == kept and len(server.sent) == 1 and not screen.waiting
+    assert len(screen.photo_step.photos) == kept and len(server.sent) == 1 and not screen.waiting
     assert bool(buttons(screen, "Send photo")) is not arrives
 
 
 def test_without_a_connection_the_customer_can_check_again_and_loses_nothing(chat):
     screen, server = chat("await_photos")
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     ticks()
     server.lose, server.arrives, server.offline = True, False, True
     press(screen, "Send photo")
@@ -164,15 +164,15 @@ def test_without_a_connection_the_customer_can_check_again_and_loses_nothing(cha
     server.offline = False
     press(screen, "Check again")
     ticks(4)
-    assert len(screen.photos) == 1 and not screen.send_button.disabled and not buttons(screen, "Check again")
+    assert len(screen.photo_step.photos) == 1 and not screen.send_button.disabled and not buttons(screen, "Check again")
     assert len(server.sent) == 1
 
 
 def test_a_server_that_never_finishes_is_not_asked_for_ever(chat, monkeypatch):
-    from banknoteai.ui import chat_screen
+    from banknoteai.ui import recovery
 
     screen, server = chat("describe")
-    monkeypatch.setattr(chat_screen, "LOOK_FOR", 0)
+    monkeypatch.setattr(recovery, "LOOK_FOR", 0)
     server.lose, server.running = True, 10 ** 6
     write(screen, "a red note")
     ticks(10)
@@ -189,7 +189,7 @@ def test_the_check_is_the_only_one_that_asks_for_the_progress(chat):
     assert server.asked("progress") == asked and "Searching the Numista catalog" in texts(screen)
 
 
-def test_a_chat_left_during_the_check_goes_on_with_it_when_opened_again(app, chat):  # noqa: F811
+def test_a_chat_left_during_the_check_goes_on_with_it_when_opened_again(app, chat):
     screen, server = chat("describe")
     server.lose, server.arrives = True, False
     write(screen, "a red note")
@@ -205,9 +205,9 @@ def test_a_chat_left_during_the_check_goes_on_with_it_when_opened_again(app, cha
     assert screen.input.text == "a red note" and not screen.waiting and server.sent == ["a red note"]
 
 
-def test_another_account_never_sees_the_check_of_the_last_one(app, chat):  # noqa: F811
+def test_another_account_never_sees_the_check_of_the_last_one(app, chat):
     screen, server = chat("await_photos")
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     ticks()
     server.lose, server.arrives = True, False
     press(screen, "Send photo")
@@ -215,7 +215,7 @@ def test_another_account_never_sees_the_check_of_the_last_one(app, chat):  # noq
     asked = server.asked("progress"), server.asked("chat")
     ticks(5)
     assert (server.asked("progress"), server.asked("chat")) == asked
-    assert not screen.unresolved and not screen.photos and app.screens.current == "chats"
+    assert not screen.recovery.unresolved and not screen.photo_step.photos and app.screens.current == "chats"
 
 
 def test_a_chat_deleted_meanwhile_ends_the_check(chat):
@@ -227,7 +227,7 @@ def test_a_chat_deleted_meanwhile_ends_the_check(chat):
         raise ApiError("This was not found. It may have been deleted.", 404)
     server.app.api.replies["progress"] = gone
     ticks(3)
-    assert "may have been deleted" in texts(screen) and not screen.unresolved and not screen.waiting
+    assert "may have been deleted" in texts(screen) and not screen.recovery.unresolved and not screen.waiting
 
 
 def test_a_request_that_was_never_sent_needs_no_check(chat):
@@ -243,7 +243,7 @@ def test_a_request_that_was_never_sent_needs_no_check(chat):
 
 
 @pytest.mark.parametrize("button, call", [("History", "item_history"), ("Where to buy", "where_to_buy")])
-def test_history_and_where_to_buy_of_an_older_list_load_the_chat_again(app, button, call):  # noqa: F811
+def test_history_and_where_to_buy_of_an_older_list_load_the_chat_again(app, button, call):
     from tests.test_screens import PICKER
 
     item = dict(PICKER["items"][0], history_available=True, buyable=True)
@@ -264,18 +264,19 @@ def test_a_refused_step_keeps_the_photos_and_the_text(chat):
     def busy(*_args):
         raise ApiError("Your other answers are still being prepared.", 409)
     screen, server = chat("await_photos")
-    screen.received_photos([a_photo()], None)
+    screen.photo_step.received([a_photo()], None)
     ticks()
     server.app.api.replies |= {"submit_photos": busy, "send": busy}
     press(screen, "Send photo")
-    assert len(screen.photos) == 1 and not screen.send_button.disabled and "still being prepared" in texts(screen)
+    assert len(screen.photo_step.photos) == 1 and not screen.send_button.disabled
+    assert "still being prepared" in texts(screen)
     server.phase = "describe"
     server.app.go("chat", chat_id="c1")
     write(screen, "a red note")
     assert screen.input.text == "a red note" and not screen.waiting
 
 
-def test_a_text_answered_after_the_chat_was_left_is_not_kept_as_a_draft(app, later):  # noqa: F811
+def test_a_text_answered_after_the_chat_was_left_is_not_kept_as_a_draft(app, later):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="describe", messages=[])
     app.go("chat", chat_id="a")
@@ -286,8 +287,8 @@ def test_a_text_answered_after_the_chat_was_left_is_not_kept_as_a_draft(app, lat
     assert not screen.drafts.get("a")
 
 
-# --- A2: printing figures ----------------------------------------------------------------------------------------------
-def test_late_printing_figures_of_an_older_list_are_dropped(app, later):  # noqa: F811
+# --- A2: printing figures -------------------------------------------------------------------------------------------
+def test_late_printing_figures_of_an_older_list_are_dropped(app, later):
     app.go("chat", chat_id="c1")
     later("chat")
     screen = app.screens.get_screen("chat")
@@ -300,7 +301,7 @@ def test_late_printing_figures_of_an_older_list_are_dropped(app, later):  # noqa
     assert not buttons(screen, "Show printing figures")
 
 
-def test_a_failed_request_for_printing_figures_is_text_under_the_button(app):  # noqa: F811
+def test_a_failed_request_for_printing_figures_is_text_under_the_button(app):
     def refused(*_args):
         raise ApiError("The catalog is not reachable right now.", 409)
     app.api.replies["figures"] = refused
@@ -317,8 +318,8 @@ def test_a_failed_request_for_printing_figures_is_text_under_the_button(app):  #
     assert "1,000,000" in texts(screen) and "not reachable" not in texts(screen)
 
 
-# --- A3: a chat that is not loaded ---------------------------------------------------------------------------------------
-def test_nothing_can_be_sent_until_the_chat_is_loaded(app, later):  # noqa: F811
+# --- A3: a chat that is not loaded ----------------------------------------------------------------------------------
+def test_nothing_can_be_sent_until_the_chat_is_loaded(app, later):
     screen = app.screens.get_screen("chat")
     app.api.view = dict(VIEW, phase="describe", messages=[])
     app.go("chat", chat_id="c1")
@@ -333,7 +334,7 @@ def test_nothing_can_be_sent_until_the_chat_is_loaded(app, later):  # noqa: F811
     assert [c for c in app.api.calls if c[0] == "send"]
 
 
-def test_a_chat_that_could_not_be_loaded_takes_no_text_until_it_is(app):  # noqa: F811
+def test_a_chat_that_could_not_be_loaded_takes_no_text_until_it_is(app):
     def offline(*_args):
         raise ApiError(NO_CONNECTION)
     screen = app.screens.get_screen("chat")
@@ -347,9 +348,9 @@ def test_a_chat_that_could_not_be_loaded_takes_no_text_until_it_is(app):  # noqa
     assert not screen.composer.disabled and screen.input.text == "half typed"
 
 
-# --- A4, A6: the sign-in link ----------------------------------------------------------------------------------------------
+# --- A4, A6: the sign-in link ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("link", ["banknoteai://signed-in?code=old", "banknoteai://signed-in", "banknoteai://x"])
-def test_an_old_sign_in_link_changes_nothing_while_signed_in(app, link):  # noqa: F811
+def test_an_old_sign_in_link_changes_nothing_while_signed_in(app, link):
     app.storage.set("tok")
     app.go("found")
     app.received_link(link)
@@ -358,7 +359,7 @@ def test_an_old_sign_in_link_changes_nothing_while_signed_in(app, link):  # noqa
     assert not [c for c in app.api.calls if c[0] == "exchange"]
 
 
-def test_the_app_started_by_an_old_link_opens_the_chats(app, monkeypatch):  # noqa: F811
+def test_the_app_started_by_an_old_link_opens_the_chats(app, monkeypatch):
     monkeypatch.setattr("banknoteai.android_bridge.start", lambda _on_link: "banknoteai://signed-in?code=old")
     app.storage.set("tok")
     app.on_start()
@@ -366,7 +367,7 @@ def test_the_app_started_by_an_old_link_opens_the_chats(app, monkeypatch):  # no
     assert app.screens.current == "chats"
 
 
-def test_a_sign_in_that_lost_its_connection_can_be_tried_again(app):  # noqa: F811
+def test_a_sign_in_that_lost_its_connection_can_be_tried_again(app):
     tries = []
 
     def exchange(code, verifier):
@@ -386,7 +387,7 @@ def test_a_sign_in_that_lost_its_connection_can_be_tried_again(app):  # noqa: F8
     assert not buttons(screen, "Try again")
 
 
-def test_a_refused_or_expired_sign_in_cannot_be_tried_again(app, monkeypatch):  # noqa: F811
+def test_a_refused_or_expired_sign_in_cannot_be_tried_again(app, monkeypatch):
     from banknoteai.ui import app as app_module
 
     def refused(*_args):
@@ -411,8 +412,8 @@ def test_a_refused_or_expired_sign_in_cannot_be_tried_again(app, monkeypatch):  
     assert "has expired" in texts(screen) and len(app.api.calls) == calls and app.storage.verifier is None
 
 
-# --- A7, A8, A9 ------------------------------------------------------------------------------------------------------------
-def test_clearing_the_account_ends_on_settings_wherever_the_customer_went(app, later):  # noqa: F811
+# --- A7, A8, A9 -----------------------------------------------------------------------------------------------------
+def test_clearing_the_account_ends_on_settings_wherever_the_customer_went(app, later):
     from kivy.core.window import Window
     from kivy.uix.modalview import ModalView
 
@@ -428,7 +429,7 @@ def test_clearing_the_account_ends_on_settings_wherever_the_customer_went(app, l
     assert app.screens.current == "settings" and chat_screen.composer.disabled and not chat_screen.loaded
 
 
-def test_a_late_new_chat_does_not_open_over_another_page(app, later):  # noqa: F811
+def test_a_late_new_chat_does_not_open_over_another_page(app, later):
     app.go("chats")
     app.screens.get_screen("chats").new_chat()
     app.go("found")
@@ -440,7 +441,7 @@ def test_a_late_new_chat_does_not_open_over_another_page(app, later):  # noqa: F
     assert app.screens.current == "chat"
 
 
-def test_the_button_to_skip_a_question_stays_until_it_is_sent_and_after_a_failure(app, later):  # noqa: F811
+def test_the_button_to_skip_a_question_stays_until_it_is_sent_and_after_a_failure(app, later):
     label = "Continue without another photo"
     app.api.view = dict(VIEW, phase="describe", held=True, held_label=label, messages=[GREETING])
     app.go("chat", chat_id="c1")
@@ -462,8 +463,8 @@ def test_the_button_to_skip_a_question_stays_until_it_is_sent_and_after_a_failur
     assert buttons(screen, label)
 
 
-# --- Larger system fonts ------------------------------------------------------------------------------------------------------
-def test_buttons_and_their_row_grow_with_a_larger_font_and_shrink_again(app):  # noqa: F811
+# --- Larger system fonts --------------------------------------------------------------------------------------------
+def test_buttons_and_their_row_grow_with_a_larger_font_and_shrink_again(app):
     from kivy.metrics import dp, sp
 
     from banknoteai.ui.widgets import AppButton, Row
@@ -486,7 +487,7 @@ def test_buttons_and_their_row_grow_with_a_larger_font_and_shrink_again(app):  #
     assert row.height == 0  # hidden, it stays so
 
 
-def test_a_long_title_takes_two_lines_at_most(app):  # noqa: F811
+def test_a_long_title_takes_two_lines_at_most(app):
     from kivy.metrics import dp, sp
 
     from banknoteai.ui.widgets import Title
@@ -502,7 +503,7 @@ def test_a_long_title_takes_two_lines_at_most(app):  # noqa: F811
     assert title.text.endswith("man &amp; a library &bl;building&br; on the back side")
 
 
-def test_no_empty_strip_above_the_text_box(app):  # noqa: F811
+def test_no_empty_strip_above_the_text_box(app):
     app.go("chat", chat_id="c1")
     ticks(2)
     assert app.screens.get_screen("chat").buttons.height == 0

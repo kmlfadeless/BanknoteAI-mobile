@@ -13,13 +13,15 @@ calls, so everything (search, limits, data rules) stays on the website. Android 
 | The token and the timezone, in the app's private storage | `banknoteai/storage.py` |
 | Times in the customer's timezone (Settings, as on the website; Europe/Berlin by default) | `banknoteai/timezones.py` |
 | Room for Android's status and navigation bars (Android 15 draws apps under them) | `banknoteai/android_bridge.py` |
-| Chats (10 at a time, more as the list is scrolled), Found and My photos (20 a page), Settings | `banknoteai/ui/pages.py` |
-| A chat: messages, result lists, the buttons of each step, the photo step | `banknoteai/ui/chat_screen.py` |
+| The chat list (10 at a time, more as it is scrolled); Found and My photos (20 a page); Settings | `banknoteai/ui/chats.py`, `saved.py`, `settings.py` (what they share: `page.py`) |
+| A chat: messages, the buttons of each step, sending | `banknoteai/ui/chat_screen.py` |
+| Its result lists; its photos; the progress of a request; what follows a lost answer | `banknoteai/ui/results.py`, `photo_step.py`, `working.py`, `recovery.py` |
 | What a step shows (as the website's chat page) | `banknoteai/chatlogic.py` |
 | Camera, gallery, links in a tab inside the app, the sign-in link back from the tab | `banknoteai/android_bridge.py` |
 | Photos: shrunk to at most 2048 pixels, turned upright, a new JPEG with nothing else of the original (no location, camera data or comment) | `banknoteai/photos.py` |
-| Slow answers: each reaches only the chat, the opening of a page and the sign-in it was asked for (`ChatScreen.call`, `Page.load`, the session in `run`); signing out empties the screens and the pictures in memory | `banknoteai/ui/chat_screen.py`, `banknoteai/ui/pages.py`, `banknoteai/ui/widgets.py` |
-| Who made it, the AI notice, and the website's Privacy Policy, Terms of Service and Legal Notice (linked, never copied) | `banknoteai/ui/pages.py`, `banknoteai/config.py` |
+| Slow answers: each reaches only the chat, the opening of a page and the sign-in it was asked for (`ChatScreen.call`, `Page.load`, the session in `run`); signing out empties the screens and the pictures in memory | `banknoteai/ui/background.py` |
+| Buttons, cards, texts and dialogs in the website's colours; pictures and the photo viewer | `banknoteai/ui/widgets.py`, `banknoteai/ui/pictures.py` |
+| Who made it, the AI notice, and the website's Privacy Policy, Terms of Service and Legal Notice (linked, never copied) | `banknoteai/ui/sign_in.py`, `banknoteai/ui/settings.py`, `banknoteai/config.py` |
 
 The sign-in and the calls are described on the website's side in `docs/mobile-app.md` of the BanknoteAI repository.
 
