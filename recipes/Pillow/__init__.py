@@ -6,7 +6,7 @@ from pythonforandroid.recipes.Pillow import PillowRecipe
 
 
 class NewerPillowRecipe(PillowRecipe):
-    version = "13.0.0"
+    version = "13.1.0"
     url = "https://files.pythonhosted.org/packages/source/p/pillow/pillow-{version}.tar.gz"
     sha256sum = "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510"
     # The original's patch keeps setup.py away from the libraries of the build computer; Pillow has a setting for it.
